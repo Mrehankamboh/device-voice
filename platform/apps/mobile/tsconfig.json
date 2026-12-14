@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "lib": [
+      "ES2022",
+      "DOM"
+    ]
+  },
+  "include": [
+    "App.tsx",
+    "index.ts",
+    "session.ts",
+    "api.ts",
+    "platform.ts",
+    "wav.ts",
+    "storage.ts",
+    "capture.ts",
+    "modules/voice-capture/src/index.ts"
+  ],
+  "extends": "expo/tsconfig.base"
+}

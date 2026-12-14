@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.release/
+release/
+.expo/
+.pgdata/
+.env
+*.log
+.DS_Store
+android/.gradle/
+android/app/build/
+android/.idea/
+android/local.properties
+*.pfx
+*.cer
+contacts.json

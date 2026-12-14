@@ -1,0 +1,31 @@
+{
+  "name": "@voice/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "web": "expo start --web --host 127.0.0.1 --port 8081",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test platform.test.ts api.test.ts"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~4.0.1",
+    "@voice/shared-types": "0.1.0",
+    "@voice/shared-utils": "0.1.0",
+    "expo": "~52.0.23",
+    "expo-av": "~15.0.2",
+    "expo-secure-store": "~14.0.1",
+    "expo-speech": "~13.0.1",
+    "expo-status-bar": "~2.0.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-native": "0.76.5",
+    "react-native-web": "~0.19.13",
+    "voice-capture": "file:./modules/voice-capture"
+  },
+  "devDependencies": {
+    "@types/react": "~18.3.18",
+    "typescript": "~5.7.2"
+  }
+}

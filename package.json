@@ -1,0 +1,24 @@
+{
+  "name": "device-voice",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local Siri-style voice assistant for this Windows PC, then a paired phone",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "build": "tsc --noEmit",
+    "test": "node --import tsx --test src/security.test.ts src/conversation.test.ts src/windows.test.ts src/phone.test.ts src/pair.test.ts src/local.test.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

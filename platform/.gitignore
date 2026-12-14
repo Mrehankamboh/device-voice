@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.expo/
+dev.db
+dev.db-journal
+.env
+.pgdata/
+*.log
+apps/desktop/dist-electron/
+apps/desktop/dist/
+apps/desktop/release/
+apps/mobile/android/
+apps/mobile/ios/
