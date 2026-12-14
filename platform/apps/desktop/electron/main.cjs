@@ -1,0 +1,348 @@
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, protocol, net } = require("electron");
+const { pathToFileURL } = require("url");
+const { releaseInfo } = require("./release-info.cjs");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { run, APPS } = require("./registry.cjs");
+const api = require("./api.cjs");
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
+
+const icon = nativeImage.createFromDataURL(
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+);
+
+let windowRef = null;
+let tray = null;
+let wakeChild = null;
+const prefs = { listening: true, startup: false };
+
+function prefsPath() {
+  return path.join(app.getPath("userData"), "voice-settings.json");
+}
+
+function loadPrefs() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(prefsPath(), "utf8"));
+    if (typeof saved.listening === "boolean") prefs.listening = saved.listening;
+    if (typeof saved.startup === "boolean") prefs.startup = saved.startup;
+  } catch {
+    // The first launch has no saved settings.
+  }
+}
+
+function savePrefs() {
+  fs.mkdirSync(path.dirname(prefsPath()), { recursive: true });
+  fs.writeFileSync(prefsPath(), JSON.stringify(prefs));
+}
+
+function useBuiltUi() {
+  return app.isPackaged || process.env.VOICE_UI === "built";
+}
+
+function fromApp(event) {
+  const url = event.senderFrame?.url || "";
+  if (useBuiltUi()) return url.startsWith("app://voice/");
+  return url.startsWith("http://127.0.0.1:5173") || url.startsWith("http://localhost:5173");
+}
+
+function serveBuiltUi() {
+  const root = path.resolve(__dirname, "..", "dist");
+  protocol.handle("app", (request) => {
+    const relative = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "") || "index.html";
+    const filePath = path.resolve(root, relative);
+    if (filePath !== root && !filePath.startsWith(root + path.sep)) return new Response("Not found", { status: 404 });
+    return net.fetch(pathToFileURL(filePath).toString());
+  });
+}
+
+function launch(file, args) {
+  const knownApp = Object.values(APPS).some((item) => item.file === file && JSON.stringify(item.args) === JSON.stringify(args));
+  const knownUrl = file === "C:\\Windows\\explorer.exe" && args.length === 1 && (args[0] === "ms-settings:" || args[0].startsWith("https://"));
+  if (!knownApp && !knownUrl) throw new Error("That launch is not allowlisted.");
+  return spawn(file, args, { shell: false, windowsHide: false });
+}
+
+function systemInfo() {
+  const gb = Math.round(os.totalmem() / 1024 / 1024 / 1024);
+  return `This is ${os.platform()} ${os.release()}, ${os.cpus().length} processors, ${gb} GB memory.`;
+}
+
+function wakeStatus() {
+  const python = process.env.OPENWAKEWORD_PYTHON || "";
+  const script = process.env.OPENWAKEWORD_SCRIPT || "";
+  const available = Boolean(python && script && fs.existsSync(python) && fs.existsSync(script));
+  return {
+    available,
+    running: Boolean(wakeChild),
+    reason: available ? "Wake word is ready." : "openWakeWord is not installed. The microphone button still works.",
+  };
+}
+
+function stopWake() {
+  if (!wakeChild) return;
+  wakeChild.kill();
+  wakeChild = null;
+}
+
+function startWake() {
+  stopWake();
+  const status = wakeStatus();
+  if (!prefs.listening || !status.available) return;
+  wakeChild = spawn(process.env.OPENWAKEWORD_PYTHON, [process.env.OPENWAKEWORD_SCRIPT], { shell: false, windowsHide: true });
+  wakeChild.stdout.on("data", (chunk) => {
+    if (!prefs.listening) return;
+    if (String(chunk).toLowerCase().includes("wake")) windowRef?.webContents.send("assistant:wake");
+  });
+  wakeChild.on("close", () => {
+    wakeChild = null;
+  });
+}
+
+function confirm(action) {
+  const choice = dialog.showMessageBoxSync(windowRef, {
+    type: "question",
+    buttons: ["Cancel", "Allow"],
+    defaultId: 0,
+    cancelId: 0,
+    message: "Allow this action?",
+    detail: action.label || action.url || "Sensitive action",
+  });
+  return choice === 1;
+}
+
+async function turn(text) {
+  return run(String(text || ""), {
+    spawn: launch,
+    confirm,
+    system: systemInfo,
+    chat: async (line) => {
+      const result = await api.chat(line);
+      if (result.clientAction?.type === "open-app") {
+        const item = APPS[result.clientAction.name];
+        if (item) launch(item.file, item.args);
+      }
+      if (result.clientAction?.type === "open-url" && String(result.clientAction.url).startsWith("https://")) {
+        launch("C:\\Windows\\explorer.exe", [result.clientAction.url]);
+      }
+      return { say: result.say, source: result.source, confirm: result.confirm || null };
+    },
+    reminders: () => api.reminders(),
+    addReminder: (title, dueAt) => api.addReminder(title, dueAt),
+  });
+}
+
+function createWindow() {
+  windowRef = new BrowserWindow({
+    width: 1120,
+    height: 740,
+    minWidth: 420,
+    minHeight: 640,
+    frame: false,
+    backgroundColor: "#10120f",
+    icon,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      preload: path.join(__dirname, "preload.cjs"),
+    },
+  });
+  windowRef.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  if (useBuiltUi()) void windowRef.loadURL("app://voice/index.html");
+  else void windowRef.loadURL("http://127.0.0.1:5173");
+  windowRef.on("close", (event) => {
+    if (!app.isQuiting) {
+      event.preventDefault();
+      windowRef.hide();
+    }
+  });
+}
+
+function createTray() {
+  tray = new Tray(icon);
+  tray.setToolTip("Voice");
+  const refresh = () => {
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "Open", click: () => windowRef?.show() },
+      {
+        label: prefs.listening ? "Stop listening" : "Start listening",
+        click: () => {
+          prefs.listening = !prefs.listening;
+          savePrefs();
+          if (!prefs.listening) stopWake();
+          else startWake();
+          refresh();
+        },
+      },
+      {
+        label: "Quit",
+        click: () => {
+          app.isQuiting = true;
+          stopWake();
+          app.quit();
+        },
+      },
+    ]));
+  };
+  refresh();
+  tray.on("double-click", () => windowRef?.show());
+}
+
+function guard(handler) {
+  return (event, payload) => {
+    if (!fromApp(event)) throw new Error("This window cannot send that message.");
+    return handler(payload);
+  };
+}
+
+app.whenReady().then(async () => {
+  if (process.env.VOICE_SELF_TEST === "1") {
+    console.log(JSON.stringify({ version: app.getVersion(), release: releaseInfo(app.getVersion()), wake: wakeStatus(), packaged: app.isPackaged }));
+    app.exit(0);
+    return;
+  }
+  loadPrefs();
+  if (useBuiltUi()) serveBuiltUi();
+  if (prefs.startup) app.setLoginItemSettings({ openAtLogin: true });
+  createWindow();
+  createTray();
+  try {
+    await api.login();
+  } catch {
+    // The window shows the backend as offline until it is reachable.
+  }
+  startWake();
+  if (process.env.VOICE_E2E === "1") {
+    windowRef.webContents.once("did-finish-load", () => {
+      void windowRef.webContents.executeJavaScript(`
+        (async () => {
+          const status = await window.desktop.status();
+          const time = await window.desktop.turn("what time is it");
+          const paused = await window.desktop.setListening(false);
+          const restored = await window.desktop.setListening(true);
+          const reminders = await window.desktop.reminders();
+          const history = await window.desktop.history();
+          const spoken = await window.desktop.speak("Ready.");
+          const stopped = await window.desktop.interrupt();
+          return { connected: status.connected, wake: status.wake.reason, updates: status.release.updates, account: status.user && status.user.email, say: time.say, paused: paused.listening, restored: restored.listening, reminders: reminders.rows.map((row) => row.title), historyCount: history.length, voice: spoken.engine, stopped: stopped.state, nodeInPage: typeof require };
+        })()
+      `).then((result) => {
+        console.log("WINDOW_E2E " + JSON.stringify(result));
+      }).catch((error) => {
+        console.error("WINDOW_E2E_FAIL " + error.message);
+        process.exitCode = 1;
+      }).finally(() => {
+        app.isQuiting = true;
+        stopWake();
+        app.quit();
+      });
+    });
+  }
+});
+
+ipcMain.on("window:minimize", (event) => {
+  if (fromApp(event)) windowRef?.minimize();
+});
+ipcMain.on("window:close", (event) => {
+  if (fromApp(event)) windowRef?.hide();
+});
+
+ipcMain.handle("assistant:turn", guard((text) => {
+  if (typeof text !== "string" || text.trim().length < 1 || text.length > 400) throw new Error("That message is not valid.");
+  return turn(text);
+}));
+
+ipcMain.handle("assistant:history", guard((query) => {
+  if (query != null && typeof query !== "string") throw new Error("That search is not valid.");
+  return api.history(typeof query === "string" ? query : "");
+}));
+ipcMain.handle("assistant:memories", guard(() => api.memories()));
+ipcMain.handle("assistant:memory-add", guard((note) => {
+  if (typeof note !== "string" || note.trim().length < 1 || note.length > 500) throw new Error("That memory is not valid.");
+  return api.addMemory(note.trim());
+}));
+ipcMain.handle("assistant:memory-update", guard((payload) => {
+  if (!payload || typeof payload.id !== "string" || typeof payload.note !== "string" || payload.note.trim().length < 1 || payload.note.length > 500) throw new Error("That memory is not valid.");
+  return api.updateMemory(payload.id, payload.note.trim());
+}));
+ipcMain.handle("assistant:memory-delete", guard((id) => {
+  if (typeof id !== "string" || id.length < 1 || id.length > 80) throw new Error("That memory is not valid.");
+  return api.deleteMemory(id);
+}));
+ipcMain.handle("assistant:notes", guard(() => api.notes()));
+ipcMain.handle("assistant:note-add", guard((body) => {
+  if (typeof body !== "string" || body.trim().length < 1 || body.length > 1000) throw new Error("That note is not valid.");
+  return api.addNote(body.trim());
+}));
+ipcMain.handle("assistant:note-delete", guard((id) => {
+  if (typeof id !== "string" || id.length < 1 || id.length > 80) throw new Error("That note is not valid.");
+  return api.deleteNote(id);
+}));
+ipcMain.handle("assistant:language", guard((language) => {
+  if (language !== "en" && language !== "ur" && language !== "hi") throw new Error("That language is not available.");
+  return api.setLanguage(language);
+}));
+ipcMain.handle("assistant:sharing", guard((enabled) => {
+  if (typeof enabled !== "boolean") throw new Error("That setting is not valid.");
+  return api.setSharing(enabled);
+}));
+ipcMain.handle("assistant:clear-history", guard(() => api.clearHistory()));
+ipcMain.handle("assistant:delete-account", guard((password) => {
+  if (typeof password !== "string" || password.length < 4 || password.length > 200) throw new Error("That password is not valid.");
+  return api.deleteAccount(password);
+}));
+ipcMain.handle("assistant:reminders", guard(() => api.reminders()));
+ipcMain.handle("assistant:reminder-done", guard((payload) => {
+  if (!payload || typeof payload.id !== "string" || typeof payload.done !== "boolean") throw new Error("That reminder is not valid.");
+  return api.setReminderDone(payload.id, payload.done);
+}));
+ipcMain.handle("assistant:status", guard(async () => {
+  let voice = { whisper: false, piper: false, mic: "prompt" };
+  let user = null;
+  let connected = false;
+  try {
+    voice = await api.voiceStatus();
+    user = await api.me();
+    connected = true;
+  } catch {
+    connected = false;
+  }
+  return { connected, listening: prefs.listening, startup: prefs.startup, wake: wakeStatus(), voice, user, release: releaseInfo(app.getVersion()) };
+}));
+ipcMain.handle("assistant:listening", guard((enabled) => {
+  if (typeof enabled !== "boolean") throw new Error("That setting is not valid.");
+  prefs.listening = enabled;
+  savePrefs();
+  if (!enabled) stopWake();
+  else startWake();
+  return { listening: prefs.listening };
+}));
+ipcMain.handle("assistant:startup", guard((enabled) => {
+  if (typeof enabled !== "boolean") throw new Error("That setting is not valid.");
+  prefs.startup = enabled;
+  savePrefs();
+  app.setLoginItemSettings({ openAtLogin: enabled });
+  return { startup: prefs.startup };
+}));
+ipcMain.handle("assistant:interrupt", guard(() => ({ state: "interrupted" })));
+ipcMain.handle("assistant:transcribe", guard((bytes) => {
+  if (!prefs.listening) throw new Error("Listening is off.");
+  const audio = Buffer.from(bytes || []);
+  if (audio.length < 44 || audio.length > 8 * 1024 * 1024) throw new Error("That recording is not valid.");
+  return api.transcribe(audio);
+}));
+ipcMain.handle("assistant:speak", guard((text) => {
+  if (typeof text !== "string" || text.length < 1 || text.length > 2000) throw new Error("That reply cannot be spoken.");
+  return api.speak(text);
+}));
+
+app.on("window-all-closed", (event) => {
+  event.preventDefault();
+});

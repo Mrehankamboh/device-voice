@@ -1,0 +1,12 @@
+{
+  "name": "voice-platform",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build -w @voice/shared-types && npm run build -w @voice/shared-utils",
+    "typecheck": "npm run typecheck -w @voice/backend && npm run typecheck -w @voice/desktop && npm run typecheck -w @voice/mobile"
+  }
+}

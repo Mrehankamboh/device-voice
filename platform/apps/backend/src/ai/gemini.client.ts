@@ -1,0 +1,124 @@
+import { assertFreeModel, QUOTA_MESSAGE, type FreeModel } from "./gemini.config";
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface GeminiTurn {
+  role: "user" | "model";
+  text: string;
+}
+
+const sleepDefault = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function endpoint(model: FreeModel, stream: boolean): string {
+  const method = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}`;
+}
+
+function body(system: string, contents: GeminiTurn[]) {
+  return JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: contents.map((item) => ({ role: item.role, parts: [{ text: item.text }] })),
+    generationConfig: { maxOutputTokens: 512, temperature: 0.4 },
+  });
+}
+
+function textOf(payload: { candidates?: { content?: { parts?: { text?: string }[] } }[]; modelVersion?: string }, model: FreeModel): string {
+  if (payload.modelVersion) {
+    const version = payload.modelVersion.toLowerCase();
+    if (version !== model && !version.startsWith(`${model}-`)) {
+      assertFreeModel(payload.modelVersion);
+    }
+  }
+  return payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+}
+
+function quotaError(status: number, detail: string): boolean {
+  return status === 429 || /resource_exhausted|quota|rate limit/i.test(detail);
+}
+
+async function call(
+  model: FreeModel,
+  apiKey: string,
+  system: string,
+  contents: GeminiTurn[],
+  stream: boolean,
+  fetchImpl: FetchLike,
+): Promise<Response> {
+  return fetchImpl(endpoint(model, stream), {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: body(system, contents),
+  });
+}
+
+export async function completeGemini(input: {
+  apiKey: string;
+  model: string;
+  system: string;
+  contents: GeminiTurn[];
+  fetchImpl?: FetchLike;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<string> {
+  const model = assertFreeModel(input.model);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const sleep = input.sleep ?? sleepDefault;
+  let lastDetail = "";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const response = await call(model, input.apiKey, input.system, input.contents, false, fetchImpl);
+    const detail = await response.text();
+    if (response.ok) {
+      return textOf(JSON.parse(detail) as { modelVersion?: string; candidates?: { content?: { parts?: { text?: string }[] } }[] }, model).trim();
+    }
+    lastDetail = detail;
+    if (quotaError(response.status, detail)) {
+      if (attempt === 0 && response.status === 429 && !/daily|per day|quota exceeded/i.test(detail)) {
+        await sleep(1000);
+        continue;
+      }
+      throw new Error(QUOTA_MESSAGE);
+    }
+    if (response.status >= 500 && attempt < 2) {
+      await sleep(400 * (attempt + 1));
+      continue;
+    }
+    throw new Error("Gemini could not answer on the free tier.");
+  }
+  if (quotaError(429, lastDetail)) throw new Error(QUOTA_MESSAGE);
+  throw new Error("Gemini could not answer on the free tier.");
+}
+
+export async function* streamGemini(input: {
+  apiKey: string;
+  model: string;
+  system: string;
+  contents: GeminiTurn[];
+  fetchImpl?: FetchLike;
+}): AsyncGenerator<string> {
+  const model = assertFreeModel(input.model);
+  const response = await call(model, input.apiKey, input.system, input.contents, true, input.fetchImpl ?? fetch);
+  if (!response.ok || !response.body) {
+    const detail = await response.text();
+    if (quotaError(response.status, detail)) throw new Error(QUOTA_MESSAGE);
+    throw new Error("Gemini could not answer on the free tier.");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    pending += decoder.decode(chunk.value, { stream: true });
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      const text = textOf(JSON.parse(data) as { modelVersion?: string; candidates?: { content?: { parts?: { text?: string }[] } }[] }, model);
+      if (text) yield text;
+    }
+  }
+}

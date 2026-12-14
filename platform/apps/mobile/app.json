@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Voice",
+    "slug": "voice",
+    "scheme": "voice",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android", "web"],
+    "plugins": ["./plugins/withVoiceCapture"],
+    "android": {
+      "package": "com.devicevoice.assistant",
+      "permissions": [
+        "RECORD_AUDIO",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE",
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "com.devicevoice.assistant",
+      "deploymentTarget": "16.0",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Voice uses the microphone only while the app is open, so you can talk to the assistant."
+      }
+    }
+  }
+}

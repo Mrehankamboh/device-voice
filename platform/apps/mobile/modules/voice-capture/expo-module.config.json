@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["VoiceCaptureModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.voicecapture.VoiceCaptureModule"]
+  }
+}

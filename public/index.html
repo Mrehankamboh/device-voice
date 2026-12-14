@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Voice</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <main class="stage" data-state="idle">
+      <button class="orb" id="talk" type="button" aria-label="Hold to talk">
+        <span class="orb-core"></span>
+      </button>
+      <p class="state" id="state">Hold to talk</p>
+      <div class="langs" role="group" aria-label="Speech language">
+        <button type="button" id="lang-en" data-lang="en-IN">English</button>
+        <button type="button" id="lang-ur" data-lang="ur-PK">Urdu</button>
+      </div>
+      <ol class="transcript" id="transcript"></ol>
+      <form class="composer" id="composer">
+        <input id="text" name="text" type="text" maxlength="2000" autocomplete="off" placeholder="Type in Urdu or English" />
+        <button type="submit">Send</button>
+        <button type="button" id="stop">Stop</button>
+      </form>
+      <section class="pair">
+        <button type="button" id="pair">Pair phone</button>
+        <p id="pair-out" class="pair-out"></p>
+      </section>
+    </main>
+    <script src="/app.js?v=5"></script>
+  </body>
+</html>
