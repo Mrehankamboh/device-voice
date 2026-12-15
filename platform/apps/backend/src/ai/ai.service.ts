@@ -1,5 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { toolFromModel } from "../tools/catalog";
+import { publicInfo } from "../tools/public-info";
 import { ToolsService, type ToolResult } from "../tools/tools.service";
 import { completeGemini, streamGemini, type GeminiTurn } from "./gemini.client";
 import {
@@ -38,20 +40,43 @@ export class AiService {
   ) {}
 
   async turn(userId: string, text: string, conversationId?: string): Promise<TurnResult> {
-    const conversation = await this.open(userId, text, conversationId);
-    const prepared = await this.prepare(userId, conversation.id, text);
-    if (prepared.direct) return this.save(conversation.id, prepared.direct.text, prepared.direct.source, prepared.direct);
-    const key = process.env.GEMINI_API_KEY?.trim() ?? "";
+    let savedId = conversationId || "";
+    let pending = "";
     try {
-      const reply = await completeGemini({ apiKey: key, ...prepared.request });
-      const tool = await this.tools.fromModel(userId, reply);
-      if (tool) return this.save(conversation.id, tool.text, "command", tool);
-      return this.save(conversation.id, reply || "I could not produce a reply.", "gemini");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : QUOTA_MESSAGE;
-      if (message === QUOTA_MESSAGE || message === PAID_MODEL_MESSAGE) return this.save(conversation.id, message, "unavailable");
-      const fallback = await this.localFallback(prepared.request.system, prepared.request.contents);
-      return this.save(conversation.id, fallback.text, fallback.source);
+      const conversation = await this.open(userId, text, conversationId);
+      savedId = conversation.id;
+      const prepared = await this.prepare(userId, conversation.id, text);
+      if (prepared.direct) return await this.save(conversation.id, prepared.direct.text, prepared.direct.source, prepared.direct);
+      const key = process.env.GEMINI_API_KEY?.trim() ?? "";
+      try {
+        const reply = await completeGemini({ apiKey: key, model: prepared.request.model, system: prepared.request.system, contents: prepared.request.contents });
+        const spoken = await this.spoken(userId, reply, prepared.note, key, prepared.request);
+        pending = spoken.text;
+        try {
+          return await this.save(conversation.id, spoken.text, spoken.source, spoken.extra);
+        } catch {
+          return { conversationId: conversation.id, text: spoken.text, source: spoken.source, confirm: spoken.extra?.confirm, clientAction: spoken.extra?.clientAction };
+        }
+      } catch (error) {
+        if (pending) return { conversationId: conversation.id, text: pending, source: "gemini" };
+        if (prepared.note) return { conversationId: conversation.id, text: prepared.note, source: "command" };
+        const message = error instanceof Error ? error.message : QUOTA_MESSAGE;
+        if (message === QUOTA_MESSAGE || message === PAID_MODEL_MESSAGE) return await this.save(conversation.id, message, "unavailable");
+        const fallback = await this.localFallback(prepared.request.system, prepared.request.contents);
+        if (fallback.source === "local") return await this.save(conversation.id, fallback.text, fallback.source);
+        return await this.save(conversation.id, prepared.note || "Gemini could not answer on the free tier.", "unavailable");
+      }
+    } catch {
+      if (pending) return { conversationId: savedId, text: pending, source: "gemini" };
+      const message = "The assistant could not save that reply.";
+      if (savedId) {
+        try {
+          return await this.save(savedId, message, "unavailable");
+        } catch {
+          /* the sentence below is still returned */
+        }
+      }
+      return { conversationId: savedId, text: message, source: "unavailable" };
     }
   }
 
@@ -67,15 +92,17 @@ export class AiService {
     const key = process.env.GEMINI_API_KEY?.trim() ?? "";
     let reply = "";
     try {
-      for await (const chunk of streamGemini({ apiKey: key, ...prepared.request })) {
+      for await (const chunk of streamGemini({ apiKey: key, model: prepared.request.model, system: prepared.request.system, contents: prepared.request.contents })) {
         reply += chunk;
-        yield { type: "token", text: chunk };
+        if (!reply.trim().startsWith("{")) yield { type: "token", text: chunk };
       }
-      const tool = await this.tools.fromModel(userId, reply);
-      yield { type: "done", result: tool
-        ? await this.save(conversation.id, tool.text, "command", tool)
-        : await this.save(conversation.id, reply.trim() || "I could not produce a reply.", "gemini") };
+      const spoken = await this.spoken(userId, reply, prepared.note, key, prepared.request);
+      yield { type: "done", result: await this.save(conversation.id, spoken.text, spoken.source, spoken.extra) };
     } catch (error) {
+      if (prepared.note) {
+        yield { type: "done", result: await this.save(conversation.id, prepared.note, "command") };
+        return;
+      }
       const message = error instanceof Error ? error.message : QUOTA_MESSAGE;
       const fallback = message === QUOTA_MESSAGE || message === PAID_MODEL_MESSAGE
         ? { text: message, source: "unavailable" as const }
@@ -84,8 +111,30 @@ export class AiService {
     }
   }
 
+  private async spoken(
+    userId: string,
+    reply: string,
+    note: string,
+    key: string,
+    request: Prepared,
+  ): Promise<{ text: string; source: TurnResult["source"]; extra?: Pick<ToolResult, "confirm" | "clientAction"> }> {
+    const tool = await this.tools.fromModel(userId, reply);
+    if (tool) return { text: tool.text, source: "command", extra: tool };
+    if (!toolFromModel(reply)) return { text: reply.trim() || note || "I could not produce a reply.", source: reply.trim() ? "gemini" : "command" };
+    if (note) return { text: note, source: "command" };
+    if (!this.limiter.take(request.model)) return { text: QUOTA_MESSAGE, source: "unavailable" };
+    const again = await completeGemini({
+      apiKey: key,
+      model: request.model,
+      system: `${request.system} Reply in plain sentences only. Never use JSON.`,
+      contents: request.contents,
+    });
+    if (!toolFromModel(again) && again.trim()) return { text: again.trim(), source: "gemini" };
+    return { text: "I could not answer that just now.", source: "unavailable" };
+  }
+
   private async prepare(userId: string, conversationId: string, text: string): Promise<
-    { direct: Pick<TurnResult, "text" | "source" | "confirm" | "clientAction">; request?: never } | { direct?: never; request: Prepared & { apiKey?: string } }
+    { direct: Pick<TurnResult, "text" | "source" | "confirm" | "clientAction">; request?: never; note?: never } | { direct?: never; request: Prepared; note: string }
   > {
     await this.prisma.message.create({ data: { role: "user", text, conversationId } });
     const tool = await this.tools.handle(userId, text);
@@ -102,8 +151,10 @@ export class AiService {
     } catch {
       return { direct: { text: PAID_MODEL_MESSAGE, source: "unavailable" } };
     }
+    const note = await publicInfo(text);
     const key = process.env.GEMINI_API_KEY?.trim();
     if (!key) {
+      if (note) return { direct: { text: note, source: "command" } };
       const fallback = await this.localFallback("You are a personal assistant. Keep replies short.", [{ role: "user", text: text.slice(0, 400) }]);
       return { direct: fallback };
     }
@@ -113,11 +164,11 @@ export class AiService {
       language: settings?.language || "en",
       memories: memories.map((item) => item.note),
       messages: messages.map((item) => ({ role: item.role, text: item.text })),
+      note,
     });
-    if ("blocked" in shaped) return { direct: { text: shaped.blocked, source: "unavailable" } };
-    const request = { model, system: shaped.system, contents: shaped.contents };
-    if (!this.limiter.take(model)) return { direct: { text: QUOTA_MESSAGE, source: "unavailable" } };
-    return { request };
+    if ("blocked" in shaped) return note ? { direct: { text: note, source: "command" } } : { direct: { text: shaped.blocked, source: "unavailable" } };
+    if (!this.limiter.take(model)) return note ? { direct: { text: note, source: "command" } } : { direct: { text: QUOTA_MESSAGE, source: "unavailable" } };
+    return { request: { model, system: shaped.system, contents: shaped.contents }, note };
   }
 
   private async localFallback(system: string, contents: GeminiTurn[]): Promise<{ text: string; source: "local" | "unavailable" }> {
@@ -147,8 +198,9 @@ export class AiService {
   }
 
   private async save(conversationId: string, text: string, source: TurnResult["source"], extra?: Pick<ToolResult, "confirm" | "clientAction">): Promise<TurnResult> {
-    await this.prisma.message.create({ data: { role: "assistant", text, conversationId } });
-    return { conversationId, text, source, confirm: extra?.confirm, clientAction: extra?.clientAction };
+    const clean = text.replace(/\u0000/g, "").replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "").replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "").slice(0, 4000);
+    await this.prisma.message.create({ data: { role: "assistant", text: clean || "I could not produce a reply.", conversationId } });
+    return { conversationId, text: clean || "I could not produce a reply.", source, confirm: extra?.confirm, clientAction: extra?.clientAction };
   }
 
   private async open(userId: string, text: string, conversationId?: string) {

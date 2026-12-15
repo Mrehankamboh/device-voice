@@ -17,39 +17,33 @@ function speakWindows(text: string) {
   window.speechSynthesis.speak(utterance);
 }
 
-async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const context = new AudioContext();
-  const source = context.createMediaStreamSource(stream);
-  const processor = context.createScriptProcessor(4096, 1, 1);
-  const chunks: Float32Array[] = [];
-  processor.onaudioprocess = (event) => {
-    chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-  };
-  source.connect(processor);
-  processor.connect(context.destination);
-  await new Promise<void>((resolve) => {
-    const timer = window.setTimeout(resolve, 2500);
-    stop.addEventListener("abort", () => {
-      window.clearTimeout(timer);
-      resolve();
-    });
-  });
-  processor.disconnect();
-  source.disconnect();
-  stream.getTracks().forEach((track) => track.stop());
-  const rate = context.sampleRate;
-  await context.close();
-  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const pcm = new Int16Array(length);
+function pcm16k(chunks: Float32Array[], fromRate: number): Int16Array {
+  const mergedLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const merged = new Float32Array(mergedLength);
   let offset = 0;
   for (const chunk of chunks) {
-    for (let index = 0; index < chunk.length; index += 1) {
-      const sample = Math.max(-1, Math.min(1, chunk[index]));
-      pcm[offset] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-      offset += 1;
-    }
+    merged.set(chunk, offset);
+    offset += chunk.length;
   }
+  const ratio = fromRate / 16000;
+  const outLength = Math.max(1, Math.floor(merged.length / ratio));
+  const pcm = new Int16Array(outLength);
+  for (let index = 0; index < outLength; index += 1) {
+    const start = Math.floor(index * ratio);
+    const end = Math.min(merged.length, Math.floor((index + 1) * ratio));
+    let total = 0;
+    let count = 0;
+    for (let sample = start; sample < end; sample += 1) {
+      total += merged[sample];
+      count += 1;
+    }
+    const value = Math.max(-1, Math.min(1, count ? total / count : 0));
+    pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff;
+  }
+  return pcm;
+}
+
+function wavBytes(pcm: Int16Array, rate: number): ArrayBuffer {
   const buffer = new ArrayBuffer(44 + pcm.length * 2);
   const view = new DataView(buffer);
   const write = (at: number, value: string) => {
@@ -70,6 +64,63 @@ async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
   view.setUint32(40, pcm.length * 2, true);
   new Int16Array(buffer, 44).set(pcm);
   return buffer;
+}
+
+async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ sampleRate: 16000 });
+  } catch {
+    context = new AudioContext();
+  }
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  const mute = context.createGain();
+  mute.gain.value = 0;
+  const chunks: Float32Array[] = [];
+  let heard = false;
+  let silenceMs = 0;
+  let elapsedMs = 0;
+  let finished = false;
+  const done = new Promise<void>((resolve) => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+    stop.addEventListener("abort", finish);
+    processor.onaudioprocess = (event) => {
+      if (finished) return;
+      const data = event.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(data));
+      let energy = 0;
+      for (let index = 0; index < data.length; index += 1) energy += data[index] * data[index];
+      const rms = Math.sqrt(energy / data.length);
+      const frameMs = (data.length / context.sampleRate) * 1000;
+      elapsedMs += frameMs;
+      if (rms > 0.02) {
+        heard = true;
+        silenceMs = 0;
+      } else if (heard) {
+        silenceMs += frameMs;
+      }
+      if ((heard && silenceMs > 900) || elapsedMs > 12000 || (!heard && elapsedMs > 5000)) finish();
+    };
+  });
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(context.destination);
+  await done;
+  processor.disconnect();
+  source.disconnect();
+  mute.disconnect();
+  stream.getTracks().forEach((track) => track.stop());
+  const rate = context.sampleRate;
+  await context.close();
+  return wavBytes(pcm16k(chunks, rate), 16000);
 }
 
 export function usePreviewSession() {
@@ -199,20 +250,21 @@ export function usePreviewSession() {
       }, 600);
       return;
     }
+    window.speechSynthesis?.cancel();
     setState("listening");
-    setNotice("");
+    setNotice("Listening. Speak English, then pause.");
     const controller = new AbortController();
     stopRecord.current = controller;
     try {
-      const wav = await recordWav(controller.signal);
+      if (!window.desktop?.listen) throw new Error("Speech recognition runs in the desktop app.");
+      const heard = await window.desktop.listen();
       if (controller.signal.aborted) return;
-      if (!window.desktop?.transcribe) throw new Error("Speech recognition runs in the desktop app.");
-      const heard = await window.desktop.transcribe(wav);
-      if (!heard.text) throw new Error("No speech was heard.");
+      if (!heard.text) throw new Error("No speech was heard. Click the mic and speak a short English sentence, then pause.");
       await ask(heard.text);
     } catch (error) {
       if (controller.signal.aborted) return;
-      setNotice(error instanceof Error ? error.message : "The microphone could not be used.");
+      const blocked = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "NotFoundError");
+      setNotice(blocked ? "Windows blocked the microphone. Settings, Privacy, Microphone, then allow desktop apps." : error instanceof Error ? error.message : "The microphone could not be used.");
       setState("error");
     }
   }

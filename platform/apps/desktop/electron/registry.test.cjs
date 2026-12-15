@@ -22,11 +22,33 @@ test("settings stay closed unless confirmed", async () => {
   assert.deepEqual(calls[0].args, ["ms-settings:"]);
 });
 
-test("shell and paths are refused", () => {
+test("shell commands and paths are refused", () => {
   assert.equal(plan("open cmd /c notepad").type, "refuse");
   assert.equal(plan("open C:\\Windows\\System32\\cmd.exe").type, "refuse");
-  assert.equal(plan("open powershell").type, "refuse");
   assert.equal(plan("open https://user:pass@example.com").type, "refuse");
+  assert.equal(plan("open powershell").type, "open-named");
+});
+
+test("installed apps open by name and shortcuts stay in the Start menu", async () => {
+  const { shortcutAllowed, appIdAllowed } = require("./registry.cjs");
+  assert.equal(plan("open whatsapp").type, "open-named");
+  assert.equal(plan("open whatsapp").name, "whatsapp");
+  const calls = [];
+  const opened = await run("open whatsapp", { openNamed: (name) => { calls.push(name); return `Opened ${name}.`; } });
+  assert.equal(opened.say, "Opened whatsapp.");
+  assert.deepEqual(calls, ["whatsapp"]);
+  const root = "C:\\Users\\Test\\Start Menu";
+  assert.equal(shortcutAllowed(`${root}\\Programs\\WhatsApp.lnk`, [root]), true);
+  assert.equal(shortcutAllowed("C:\\Windows\\System32\\cmd.exe", [root]), false);
+  assert.equal(shortcutAllowed(`${root}\\..\\cmd.lnk`, [root]), false);
+  assert.equal(appIdAllowed("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), true);
+  assert.equal(appIdAllowed("cmd /c notepad"), false);
+  const { appTarget } = require("./registry.cjs");
+  assert.equal(appTarget("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\magnify.exe").includes("magnify.exe"), true);
+  assert.equal(appTarget("https://example.com/docs"), "https://example.com/docs");
+  assert.equal(appTarget("https://user:pass@example.com/"), "");
+  assert.equal(plan("open Movies & TV").type, "open-named");
+  assert.equal(plan("open Sticky Notes (new)").name, "sticky notes (new)");
 });
 
 test("known sites are not sensitive and other https sites are", () => {

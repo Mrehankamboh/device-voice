@@ -15,6 +15,7 @@ import {
   type ToolCall,
 } from "./catalog";
 import { resetSearchClock, searchWeb } from "./search";
+import { readWeather } from "./weather";
 
 export interface ToolResult {
   text: string;
@@ -56,7 +57,7 @@ export class ToolsService {
 
   async fromModel(userId: string, reply: string): Promise<ToolResult | null> {
     const call = toolFromModel(reply);
-    if (!call) return null;
+    if (!call || !TOOLS[call.tool]) return null;
     return this.run(userId, call, await this.language(userId));
   }
 
@@ -186,6 +187,11 @@ export class ToolsService {
       const answer = await searchWeb(args.query, this.searchFetch);
       if (!answer.text) return { text: phrase(language, answer.limited ? "searchLimit" : "none") };
       return { text: answer.text };
+    }
+    if (tool === "weather") {
+      const line = await readWeather(args.place, this.searchFetch);
+      if (!line) return { text: phrase(language, "weatherMiss") };
+      return { text: phrase(language, "weather", line) };
     }
     return { text: phrase(language, "unavailable") };
   }

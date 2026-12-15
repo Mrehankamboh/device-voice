@@ -22,14 +22,16 @@ function body(system: string, contents: GeminiTurn[]) {
   });
 }
 
-function textOf(payload: { candidates?: { content?: { parts?: { text?: string }[] } }[]; modelVersion?: string }, model: FreeModel): string {
-  if (payload.modelVersion) {
-    const version = payload.modelVersion.toLowerCase();
-    if (version !== model && !version.startsWith(`${model}-`)) {
-      assertFreeModel(payload.modelVersion);
-    }
+function textOf(payload: { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[]; modelVersion?: string }, model: FreeModel): string {
+  const version = payload.modelVersion?.toLowerCase().replace(/^models\//, "") ?? "";
+  if (version && version !== model && !version.startsWith(`${model}-`)) {
+    const blocked = ["carbon", "argon", "neon", "omni", "nano", "genie", "pro", "imagen", "veo"];
+    if (blocked.some((word) => version.includes(word))) assertFreeModel(version);
   }
-  return payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+  const parts = payload.candidates?.[0]?.content?.parts ?? [];
+  const spoken = parts.filter((part) => part.thought !== true && part.text);
+  const chosen = spoken.length ? spoken : parts.filter((part) => part.text);
+  return chosen.map((part) => part.text ?? "").join("");
 }
 
 function quotaError(status: number, detail: string): boolean {
@@ -70,7 +72,8 @@ export async function completeGemini(input: {
     const response = await call(model, input.apiKey, input.system, input.contents, false, fetchImpl);
     const detail = await response.text();
     if (response.ok) {
-      return textOf(JSON.parse(detail) as { modelVersion?: string; candidates?: { content?: { parts?: { text?: string }[] } }[] }, model).trim();
+      const payload = JSON.parse(detail) as { modelVersion?: string; candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+      return textOf(payload, model).trim();
     }
     lastDetail = detail;
     if (quotaError(response.status, detail)) {

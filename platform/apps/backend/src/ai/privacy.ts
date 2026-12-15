@@ -6,7 +6,7 @@ const SHARING_OFF = "Questions are not sent to Gemini while data sharing is off.
 
 function redact(text: string): string {
   return text
-    .replace(/AIza[\w-]{10,}/g, "[redacted]")
+    .replace(/AIza[\w-]{10,}/g, "[redacted]").replace(/AQ\.[\w-]{10,}/g, "[redacted]")
     .replace(/\b(password|passcode|api key|private key)\b[:\s]+\S+/gi, "[redacted]")
     .slice(0, 500);
 }
@@ -17,6 +17,7 @@ export function geminiRequest(input: {
   language: string;
   memories: string[];
   messages: { role: string; text: string }[];
+  note?: string;
 }): { system: string; contents: GeminiTurn[] } | { blocked: string } {
   if (!input.share) return { blocked: SHARING_OFF };
   const language = input.language === "ur" ? "Urdu" : input.language === "hi" ? "Hindi" : "English";
@@ -30,9 +31,10 @@ export function geminiRequest(input: {
       "You are a personal assistant. Keep replies short.",
       `Reply in ${language}. The user's first name is ${input.name.slice(0, 40) || "there"}.`,
       "Do not ask for a password, payment card, or API key.",
-      "If a tool is required, reply with only JSON {\"tool\":\"name\",\"args\":{}} from the approved list.",
-      "Never invent a tool, run a shell command, or query the database.",
+      "Answer every question in short sentences. Never reply with JSON or invent a tool.",
+      "Use a current public note when it answers the question. If it does not, answer from what you know and say when you are not sure.",
       "Do not ask the user to buy a plan or switch to a paid model.",
+      input.note ? `Current public note: ${redact(input.note).slice(0, 500)}` : "",
       memories.length ? `Approved memories: ${memories.join(" | ")}` : "",
     ].filter(Boolean).join(" "),
     contents,

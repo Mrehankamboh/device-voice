@@ -43,6 +43,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   open_app: { sensitive: false, timeoutMs: 1000, args: { name: { type: "string", values: ["notepad", "calculator", "file explorer", "settings"] } } },
   open_url: { sensitive: false, timeoutMs: 1000, args: { url: { type: "string", min: 12, max: 300 } } },
   search_web: { sensitive: false, timeoutMs: 4000, args: { query: { type: "string", min: 1, max: 200 } } },
+  weather: { sensitive: false, timeoutMs: 8000, args: { place: { type: "string", max: 40 } } },
 };
 
 export function languageOf(value: string | undefined): Language {
@@ -53,6 +54,7 @@ export function languageOf(value: string | undefined): Language {
 export function containsSecret(text: string): boolean {
   return /password|passcode|api key|private key|cvv|one-time code|\bpin\b/i.test(text)
     || /AIza[0-9A-Za-z_-]{10,}/.test(text)
+    || /AQ\.[0-9A-Za-z_-]{10,}/.test(text)
     || /\b(?:\d[ -]?){13,19}\b/.test(text);
 }
 
@@ -128,7 +130,7 @@ export function detectIntent(text: string, now = new Date()): ToolCall | "confir
   const dropReminder = phrase.match(/^delete reminder (.+)$/i);
   if (dropReminder) return { tool: "delete_reminder", args: { title: dropReminder[1] } };
   if (/^(show notes|my notes)$/.test(lower)) return { tool: "list_notes", args: {} };
-  const note = phrase.match(/^(?:make a note|note|yaad likho)\s+(.+)$/i);
+  const note = phrase.match(/^(?:make a note|note|yaad likho):?\s+(.+)$/i);
   if (note) return { tool: "create_note", args: { body: note[1] } };
   const editNote = phrase.match(/^update note (.+) to (.+)$/i);
   if (editNote) return { tool: "update_note", args: { title: editNote[1], body: editNote[2] } };
@@ -150,6 +152,8 @@ export function detectIntent(text: string, now = new Date()): ToolCall | "confir
   }
   const web = phrase.match(/^(?:search the web for|search for)\s+(.+)$/i);
   if (web) return { tool: "search_web", args: { query: web[1] } };
+  const weather = weatherQuery(phrase);
+  if (weather !== null) return { tool: "weather", args: { place: weather } };
   const open = phrase.match(/^(?:open|launch|start)\s+(.+)$/i);
   if (open) {
     const name = open[1].toLowerCase();
@@ -179,6 +183,8 @@ const PHRASES: Record<Language, Record<string, string>> = {
     language: "Language is now {value}.",
     searchLimit: "The free lookup did not answer. This app will not use a paid search service.",
     cool: "The free search is cooling down. Try again in a moment.",
+    weather: "The weather is {value}.",
+    weatherMiss: "I could not read the weather.",
   },
   ur: {
     time: "Waqt {value} hai.",
@@ -198,6 +204,8 @@ const PHRASES: Record<Language, Record<string, string>> = {
     language: "Zuban ab {value} hai.",
     searchLimit: "Free lookup ka jawab nahi mila. Paid search use nahi hogi.",
     cool: "Free search thodi der ke liye ruki hai.",
+    weather: "Mausam {value} hai.",
+    weatherMiss: "Mausam nahi mila.",
   },
   hi: {
     time: "समय {value} है।",
@@ -217,8 +225,26 @@ const PHRASES: Record<Language, Record<string, string>> = {
     language: "भाषा अब {value} है।",
     searchLimit: "मुफ्त खोज का जवाब नहीं मिला। पेड सर्च इस्तेमाल नहीं होगी।",
     cool: "मुफ्त खोज थोड़ी देर के लिए रुकी है।",
+    weather: "मौसम {value} है।",
+    weatherMiss: "मौसम नहीं मिला।",
   },
 };
+
+export function weatherQuery(text: string): string | null {
+  const phrase = text.trim().replace(/[.?!]+$/g, "");
+  if (/^(?:open|launch|start|search the web for|search for)\s+/i.test(phrase)) return null;
+  if (!/\b(?:weather|mausam)\b/i.test(phrase) && !/موسم/.test(phrase)) return null;
+  const tail = /\b(?:weather|mausam)\b\s*(.*)$/i.exec(phrase);
+  let place = (tail?.[1] || "").replace(/^(?:(?:in|of|at|for|ka|ki|kya|hai|batao|bata|please|today|aaj)\s+)+/i, "").trim();
+  if (!place) {
+    place = phrase
+      .replace(/\b(?:weather|mausam|what|whats|what's|is|the|a|tell|me|about|please|aaj|ka|ki|in|of|at|for|today)\b/gi, " ")
+      .replace(/موسم/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  return place.replace(/[^a-zA-Z \-]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
 
 export function phrase(language: Language, key: string, value = ""): string {
   return (PHRASES[language][key] || PHRASES.en[key] || key).replace("{value}", value);
