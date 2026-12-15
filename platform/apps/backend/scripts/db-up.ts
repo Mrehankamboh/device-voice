@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
+import { Client } from "pg";
 
 const pg = new EmbeddedPostgres({
   databaseDir: join(__dirname, "../.pgdata"),
@@ -13,11 +14,13 @@ const pg = new EmbeddedPostgres({
 async function main() {
   await pg.initialise();
   await pg.start();
-  try {
-    await pg.createDatabase("voice");
-  } catch (error) {
-    if (!String(error).includes("already exists")) throw error;
+  const admin = new Client({ user: "voice", password: "voice", host: "127.0.0.1", port: 5432, database: "postgres" });
+  await admin.connect();
+  const existing = await admin.query("SELECT 1 FROM pg_database WHERE datname = 'voice'");
+  if (existing.rowCount === 0) {
+    await admin.query("CREATE DATABASE voice WITH ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0");
   }
+  await admin.end();
   console.log("Local PostgreSQL is ready at 127.0.0.1:5432. Leave this window open.");
   await new Promise(() => undefined);
 }

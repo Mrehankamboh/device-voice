@@ -40,6 +40,7 @@ declare global {
       setStartup: (enabled: boolean) => Promise<{ startup: boolean }>;
       interrupt: () => Promise<{ state: string }>;
       transcribe: (bytes: ArrayBuffer) => Promise<{ text: string }>;
+      listen: () => Promise<{ text: string }>;
       speak: (text: string) => Promise<{ engine: string; text?: string; audio?: string; detail?: string }>;
       onWake: (listener: () => void) => () => void;
     };

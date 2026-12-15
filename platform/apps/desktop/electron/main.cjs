@@ -1,11 +1,11 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, protocol, net } = require("electron");
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, protocol, net, session } = require("electron");
 const { pathToFileURL } = require("url");
 const { releaseInfo } = require("./release-info.cjs");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { run, APPS } = require("./registry.cjs");
+const { run, APPS, openByName } = require("./registry.cjs");
 const api = require("./api.cjs");
 
 protocol.registerSchemesAsPrivileged([
@@ -133,6 +133,7 @@ async function turn(text) {
     },
     reminders: () => api.reminders(),
     addReminder: (title, dueAt) => api.addReminder(title, dueAt),
+    openNamed: (name) => openByName(name, (file, args) => spawn(file, args, { shell: false, windowsHide: false })),
   });
 }
 
@@ -209,6 +210,11 @@ app.whenReady().then(async () => {
     return;
   }
   loadPrefs();
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+    const url = contents.getURL();
+    const local = url.startsWith("app://voice/") || url.startsWith("http://127.0.0.1:5173") || url.startsWith("http://localhost:5173");
+    callback(local && permission === "media");
+  });
   if (useBuiltUi()) serveBuiltUi();
   if (prefs.startup) app.setLoginItemSettings({ openAtLogin: true });
   createWindow();
@@ -331,7 +337,14 @@ ipcMain.handle("assistant:startup", guard((enabled) => {
   app.setLoginItemSettings({ openAtLogin: enabled });
   return { startup: prefs.startup };
 }));
-ipcMain.handle("assistant:interrupt", guard(() => ({ state: "interrupted" })));
+ipcMain.handle("assistant:interrupt", guard(() => {
+  api.cancelListen();
+  return { state: "interrupted" };
+}));
+ipcMain.handle("assistant:listen", guard(() => {
+  if (!prefs.listening) throw new Error("Listening is off.");
+  return api.listen().then((text) => ({ text }));
+}));
 ipcMain.handle("assistant:transcribe", guard((bytes) => {
   if (!prefs.listening) throw new Error("Listening is off.");
   const audio = Buffer.from(bytes || []);

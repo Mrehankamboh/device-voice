@@ -9,6 +9,7 @@ import { assertFreeModel, FreeTierLimiter, localAiUrl, PAID_MODEL_MESSAGE, QUOTA
 import { completeGemini } from "../src/ai/gemini.client";
 import { parseCommand } from "../src/commands/commands.service";
 import { containsSecret, detectIntent, toolFromModel, validateArgs } from "../src/tools/catalog";
+import { publicInfo } from "../src/tools/public-info";
 import { resetSearchClock } from "../src/tools/search";
 import { ToolsService, withTimeout } from "../src/tools/tools.service";
 import type { PrismaService } from "../src/prisma/prisma.service";
@@ -100,6 +101,12 @@ test("tools reject secrets, shells, and unapproved actions", async () => {
   assert.throws(() => validateArgs("create_note", { body: "hello", shell: "cmd" }));
   assert.equal(toolFromModel("{\"tool\":\"run_shell\",\"args\":{}}")?.tool, "run_shell");
   assert.equal(detectIntent("open notepad")?.tool, "open_app");
+  assert.equal(detectIntent("Make a note: buy milk")?.tool, "create_note");
+  const weather = detectIntent("what the weather in lahore");
+  assert.equal(weather && typeof weather === "object" ? weather.tool : "", "weather");
+  assert.equal(weather && typeof weather === "object" ? weather.args.place : "", "lahore");
+  tools.searchFetch = async () => new Response("Lahore: Clear, +18C", { status: 200 });
+  assert.match((await tools.handle("user", "what the weather in lahore"))?.text || "", /Lahore: Clear/);
   assert.equal(containsSecret("api key abc"), true);
   tools.searchFetch = async () => new Response(JSON.stringify({ AbstractText: "" }), { status: 200 });
   resetSearchClock();
@@ -159,6 +166,45 @@ test("gemini prompts stay off until sharing is enabled", () => {
     assert.equal(sent.contents.some((item) => item.text.includes("secret")), false);
     assert.match(sent.system, /likes tea/);
   }
+});
+
+test("public notes stay on free sources", async () => {
+  const fact = await publicInfo("what is photosynthesis", async (input) => {
+    assert.equal(new URL(String(input)).hostname, "api.duckduckgo.com");
+    return new Response(JSON.stringify({ AbstractText: "Plants make food from light." }), { status: 200 });
+  });
+  assert.match(fact, /Plants make food/);
+  const focused = await publicInfo("explain photosynthesis in two sentences", async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "api.duckduckgo.com") {
+      assert.equal(url.searchParams.get("q"), "photosynthesis");
+      return new Response(JSON.stringify({ AbstractText: "" }), { status: 200 });
+    }
+    assert.equal(url.searchParams.get("gsrsearch"), "photosynthesis");
+    return new Response(JSON.stringify({ query: { pages: { "1": { extract: "Photosynthesis is how plants make food." } } } }), { status: 200 });
+  });
+  assert.match(focused, /plants make food/i);
+  const mismatch = await publicInfo("explain photosynthesis in two sentences", async (input) => {
+    const host = new URL(String(input)).hostname;
+    if (host === "api.duckduckgo.com") return new Response(JSON.stringify({ AbstractText: "" }), { status: 200 });
+    return new Response(JSON.stringify({ query: { pages: { "1": { extract: "Free will is a different topic." } } } }), { status: 200 });
+  });
+  assert.equal(mismatch, "");
+  const wiki = await publicInfo("capital of france", async (input) => {
+    const host = new URL(String(input)).hostname;
+    if (host === "api.duckduckgo.com") return new Response(JSON.stringify({ AbstractText: "" }), { status: 200 });
+    assert.equal(host, "en.wikipedia.org");
+    return new Response(JSON.stringify({ query: { pages: { "1": { extract: "Paris is the capital of France." } } } }), { status: 200 });
+  });
+  assert.match(wiki, /Paris is the capital/);
+  const news = await publicInfo("latest news", async (input) => {
+    assert.equal(new URL(String(input)).hostname, "feeds.bbci.co.uk");
+    return new Response("<rss><title>BBC News - World</title><title><![CDATA[Markets rise today]]></title></rss>", { status: 200 });
+  });
+  assert.match(news, /Markets rise today/);
+  const noted = geminiRequest({ share: true, name: "Rehan", language: "en", memories: [], messages: [{ role: "user", text: "hello" }], note: "Weather: Lahore: Clear" });
+  assert.equal("system" in noted, true);
+  if ("system" in noted) assert.match(noted.system, /Lahore: Clear/);
 });
 
 test("whisper args keep the chosen language", () => {
