@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("desktop", {
   interrupt: () => ipcRenderer.invoke("assistant:interrupt"),
   transcribe: (bytes) => ipcRenderer.invoke("assistant:transcribe", bytes),
   listen: () => ipcRenderer.invoke("assistant:listen"),
+  hear: (bytes) => ipcRenderer.invoke("assistant:hear", bytes),
   speak: (text) => ipcRenderer.invoke("assistant:speak", text),
   onWake: (listener) => {
     const wrapped = () => listener();

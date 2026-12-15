@@ -1,4 +1,5 @@
 const { spawnSync } = require("child_process");
+const fs = require("fs");
 const path = require("path");
 
 const APPS = {
@@ -197,23 +198,56 @@ function findApp(name) {
   return null;
 }
 
+const KNOWN_SITES = {
+  "chat gpt": "https://chatgpt.com/",
+  chatgpt: "https://chatgpt.com/",
+  facebook: "https://www.facebook.com/",
+  instagram: "https://www.instagram.com/",
+  messenger: "https://www.messenger.com/",
+  twitter: "https://x.com/",
+  x: "https://x.com/",
+  gmail: "https://mail.google.com/",
+  google: "https://www.google.com/",
+  youtube: "https://www.youtube.com/",
+  github: "https://github.com/",
+  whatsapp: "https://web.whatsapp.com/",
+};
+
+function speechChoice(name) {
+  const text = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!text || text.length > 40 || !/^[a-z0-9][a-z0-9 .'-]*$/.test(text)) return "";
+  return text;
+}
+
+function addShortcuts(dir, add) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) addShortcuts(full, add);
+    else if (entry.name.toLowerCase().endsWith(".lnk")) add(path.basename(entry.name, path.extname(entry.name)));
+  }
+}
+
+function commandNames() {
+  const names = new Set();
+  const add = (name) => {
+    const choice = speechChoice(name);
+    if (choice) names.add(choice);
+  };
+  Object.keys(APPS).forEach(add);
+  Object.keys(KNOWN_SITES).forEach(add);
+  startMenuRoots().forEach((root) => addShortcuts(root, add));
+  return [...names];
+}
+
 function siteFor(name) {
   const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
-  const known = {
-    "chat gpt": "https://chatgpt.com/",
-    chatgpt: "https://chatgpt.com/",
-    facebook: "https://www.facebook.com/",
-    instagram: "https://www.instagram.com/",
-    messenger: "https://www.messenger.com/",
-    twitter: "https://x.com/",
-    x: "https://x.com/",
-    gmail: "https://mail.google.com/",
-    google: "https://www.google.com/",
-    youtube: "https://www.youtube.com/",
-    github: "https://github.com/",
-    whatsapp: "https://web.whatsapp.com/",
-  };
-  if (known[key]) return known[key];
+  if (KNOWN_SITES[key]) return KNOWN_SITES[key];
   if (/^[a-z0-9][a-z0-9-]{1,40}$/.test(key)) return `https://${key}.com/`;
   return "";
 }
@@ -230,4 +264,4 @@ function openByName(name, spawnImpl) {
   return `Opened ${name}.`;
 }
 
-module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName };
+module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames };

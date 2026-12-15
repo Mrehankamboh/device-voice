@@ -345,6 +345,12 @@ ipcMain.handle("assistant:listen", guard(() => {
   if (!prefs.listening) throw new Error("Listening is off.");
   return api.listen().then((text) => ({ text }));
 }));
+ipcMain.handle("assistant:hear", guard((bytes) => {
+  if (!prefs.listening) throw new Error("Listening is off.");
+  const audio = Buffer.from(bytes || []);
+  if (audio.length < 44 || audio.length > 8 * 1024 * 1024) throw new Error("That recording is not valid.");
+  return api.hear(audio).then((text) => ({ text }));
+}));
 ipcMain.handle("assistant:transcribe", guard((bytes) => {
   if (!prefs.listening) throw new Error("Listening is off.");
   const audio = Buffer.from(bytes || []);

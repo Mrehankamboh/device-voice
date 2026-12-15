@@ -9,6 +9,15 @@ export interface ReminderRow {
   done: boolean;
 }
 
+function normalizeHeard(text: string) {
+  return text
+    .replace(/\bface\s+book\b/gi, "facebook")
+    .replace(/\bwhat\s*s?\s*app\b/gi, "whatsapp")
+    .replace(/\bchat\s+g\s*p\s*t\b/gi, "chatgpt")
+    .replace(/\byou\s+tube\b/gi, "youtube")
+    .replace(/\binsta\s+gram\b/gi, "instagram");
+}
+
 function speakWindows(text: string) {
   if (!("speechSynthesis" in window)) return;
   const utterance = new SpeechSynthesisUtterance(text);
@@ -17,27 +26,62 @@ function speakWindows(text: string) {
   window.speechSynthesis.speak(utterance);
 }
 
-function pcm16k(chunks: Float32Array[], fromRate: number): Int16Array {
-  const mergedLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const merged = new Float32Array(mergedLength);
+function mergeChunks(chunks: Float32Array[]): Float32Array {
+  const merged = new Float32Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
   let offset = 0;
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.length;
   }
-  const ratio = fromRate / 16000;
-  const outLength = Math.max(1, Math.floor(merged.length / ratio));
-  const pcm = new Int16Array(outLength);
-  for (let index = 0; index < outLength; index += 1) {
-    const start = Math.floor(index * ratio);
-    const end = Math.min(merged.length, Math.floor((index + 1) * ratio));
-    let total = 0;
-    let count = 0;
-    for (let sample = start; sample < end; sample += 1) {
-      total += merged[sample];
-      count += 1;
-    }
-    const value = Math.max(-1, Math.min(1, count ? total / count : 0));
+  return merged;
+}
+
+function trimSilence(samples: Float32Array, rate: number): Float32Array {
+  const frame = Math.max(1, Math.floor(rate * 0.02));
+  if (samples.length < frame * 2) return samples;
+  const rmsAt = (at: number) => {
+    const end = Math.min(samples.length, at + frame);
+    let energy = 0;
+    for (let index = at; index < end; index += 1) energy += samples[index] * samples[index];
+    return Math.sqrt(energy / (end - at));
+  };
+  let peak = 0;
+  for (let index = 0; index < samples.length; index += frame) peak = Math.max(peak, rmsAt(index));
+  const gate = Math.max(0.008, peak * 0.12);
+  let start = 0;
+  while (start + frame < samples.length && rmsAt(start) < gate) start += frame;
+  let end = samples.length;
+  while (end - frame > start && rmsAt(end - frame) < gate) end -= frame;
+  const pad = Math.floor(rate * 0.16);
+  start = Math.max(0, start - pad);
+  end = Math.min(samples.length, end + pad);
+  return samples.subarray(start, Math.max(start + 1, end));
+}
+
+async function toSpeechPcm(chunks: Float32Array[], fromRate: number): Promise<Int16Array> {
+  const merged = mergeChunks(chunks);
+  let mean = 0;
+  for (let index = 0; index < merged.length; index += 1) mean += merged[index];
+  mean /= merged.length || 1;
+  for (let index = 0; index < merged.length; index += 1) merged[index] -= mean;
+  const speech = trimSilence(merged, fromRate);
+  let rendered = speech;
+  if (fromRate !== 16000 && speech.length > 1) {
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil((speech.length * 16000) / fromRate)), 16000);
+    const buffer = offline.createBuffer(1, speech.length, fromRate);
+    buffer.copyToChannel(new Float32Array(speech), 0);
+    const source = offline.createBufferSource();
+    source.buffer = buffer;
+    source.connect(offline.destination);
+    source.start();
+    rendered = (await offline.startRendering()).getChannelData(0);
+  }
+  let peak = 0;
+  for (let index = 0; index < rendered.length; index += 1) peak = Math.max(peak, Math.abs(rendered[index]));
+  const gain = peak > 0.01 ? Math.min(6, 0.89 / peak) : 1;
+  const pcm = new Int16Array(rendered.length);
+  for (let index = 0; index < rendered.length; index += 1) {
+    const value = Math.max(-1, Math.min(1, rendered[index] * gain));
     pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff;
   }
   return pcm;
@@ -66,16 +110,21 @@ function wavBytes(pcm: Int16Array, rate: number): ArrayBuffer {
   return buffer;
 }
 
-async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+async function openMic(): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
   });
+}
+
+async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard: boolean }> {
+  const stream = await openMic();
   let context: AudioContext;
   try {
     context = new AudioContext({ sampleRate: 16000 });
   } catch {
     context = new AudioContext();
   }
+  if (context.state === "suspended") await context.resume();
   const source = context.createMediaStreamSource(stream);
   const processor = context.createScriptProcessor(4096, 1, 1);
   const mute = context.createGain();
@@ -92,6 +141,7 @@ async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
       resolve();
     };
     stop.addEventListener("abort", finish);
+    window.setTimeout(finish, 14000);
     processor.onaudioprocess = (event) => {
       if (finished) return;
       const data = event.inputBuffer.getChannelData(0);
@@ -101,13 +151,13 @@ async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
       const rms = Math.sqrt(energy / data.length);
       const frameMs = (data.length / context.sampleRate) * 1000;
       elapsedMs += frameMs;
-      if (rms > 0.02) {
+      if (rms > 0.008) {
         heard = true;
         silenceMs = 0;
       } else if (heard) {
         silenceMs += frameMs;
       }
-      if ((heard && silenceMs > 900) || elapsedMs > 12000 || (!heard && elapsedMs > 5000)) finish();
+      if ((heard && silenceMs > 1200) || elapsedMs > 12000 || (!heard && elapsedMs > 5000)) finish();
     };
   });
   source.connect(processor);
@@ -120,7 +170,7 @@ async function recordWav(stop: AbortSignal): Promise<ArrayBuffer> {
   stream.getTracks().forEach((track) => track.stop());
   const rate = context.sampleRate;
   await context.close();
-  return wavBytes(pcm16k(chunks, rate), 16000);
+  return { bytes: wavBytes(await toSpeechPcm(chunks, rate), 16000), heard };
 }
 
 export function usePreviewSession() {
@@ -256,11 +306,14 @@ export function usePreviewSession() {
     const controller = new AbortController();
     stopRecord.current = controller;
     try {
-      if (!window.desktop?.listen) throw new Error("Speech recognition runs in the desktop app.");
-      const heard = await window.desktop.listen();
+      if (!window.desktop?.hear) throw new Error("Speech recognition runs in the desktop app.");
+      const clip = await recordWav(controller.signal);
       if (controller.signal.aborted) return;
-      if (!heard.text) throw new Error("No speech was heard. Click the mic and speak a short English sentence, then pause.");
-      await ask(heard.text);
+      if (!clip.heard) throw new Error("The microphone stayed silent. In Windows sound settings, choose the microphone you are using, then try again.");
+      const heard = await window.desktop.hear(clip.bytes);
+      if (controller.signal.aborted) return;
+      if (!heard.text) throw new Error("That was not clear. Speak a short English sentence, a little slower, then pause.");
+      await ask(normalizeHeard(heard.text));
     } catch (error) {
       if (controller.signal.aborted) return;
       const blocked = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "NotFoundError");

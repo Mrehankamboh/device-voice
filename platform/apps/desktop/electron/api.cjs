@@ -2,6 +2,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { commandNames } = require("./registry.cjs");
 
 const API = process.env.DESKTOP_API || "http://127.0.0.1:3040";
 
@@ -159,8 +160,27 @@ function cancelListen() {
   if (child && !child.killed) child.kill();
 }
 
-function windowsListen() {
-  const command = [
+let commandCache = { at: 0, names: [] };
+
+function commandList() {
+  if (commandCache.names.length === 0 || Date.now() - commandCache.at > 5 * 60 * 1000) {
+    commandCache = { at: Date.now(), names: commandNames() };
+  }
+  return commandCache.names;
+}
+
+function writeCommandFile() {
+  const file = path.join(os.tmpdir(), `voice-commands-${Date.now()}.txt`);
+  const body = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(commandList().join("\r\n"), "utf16le"),
+  ]);
+  fs.writeFileSync(file, body);
+  return file;
+}
+
+function recognizerCommand(inputLine) {
+  return [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Speech",
     "$list = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())",
@@ -169,27 +189,68 @@ function windowsListen() {
     "if (-not $info) { throw 'Windows has no speech recognizer installed.' }",
     "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $info",
     "try {",
-    "  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))",
-    "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(6)",
-    "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(4)",
-    "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(900)",
-    "  $engine.SetInputToDefaultAudioDevice()",
+    "  try { $engine.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', [int]15) } catch {}",
+    "  $names = @()",
+    "  if ($env:VOICE_COMMANDS -and (Test-Path -LiteralPath $env:VOICE_COMMANDS)) {",
+    "    $names = @(Get-Content -LiteralPath $env:VOICE_COMMANDS -Encoding Unicode | ForEach-Object { $_.Trim().TrimStart([char]0xFEFF) } | Where-Object { $_ })",
+    "  }",
+    "  if ($names.Count -gt 0) {",
+    "    try {",
+    "      $choices = New-Object System.Speech.Recognition.Choices",
+    "      foreach ($name in $names) { [void]$choices.Add($name) }",
+    "      $verbs = New-Object System.Speech.Recognition.Choices",
+    "      [void]$verbs.Add('open')",
+    "      [void]$verbs.Add('launch')",
+    "      [void]$verbs.Add('start')",
+    "      $builder = New-Object System.Speech.Recognition.GrammarBuilder",
+    "      $builder.Culture = $info.Culture",
+    "      [void]$builder.Append((New-Object System.Speech.Recognition.SemanticResultKey('verb', $verbs)))",
+    "      [void]$builder.Append((New-Object System.Speech.Recognition.SemanticResultKey('name', $choices)))",
+    "      $commands = New-Object System.Speech.Recognition.Grammar($builder)",
+    "      $commands.Name = 'commands'",
+    "      $commands.Priority = 10",
+    "      $engine.LoadGrammar($commands)",
+    "    } catch { [Console]::Error.WriteLine($_.Exception.Message) }",
+    "  }",
+    "  $dictation = New-Object System.Speech.Recognition.DictationGrammar",
+    "  $dictation.Name = 'dictation'",
+    "  $engine.LoadGrammar($dictation)",
+    "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)",
+    "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(6)",
+    "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(2200)",
+    `  ${inputLine}`,
     "  $result = $engine.Recognize()",
-    "  if ($null -eq $result -or $result.Confidence -lt 0.2 -or [string]::IsNullOrWhiteSpace($result.Text)) { '' }",
-    "  else { $result.Text.Trim() }",
+    "  $picked = $result",
+    "  if ($result -and $result.Grammar -and $result.Grammar.Name -ne 'commands' -and $result.Alternates) {",
+    "    foreach ($alt in $result.Alternates) {",
+    "      if ($alt.Grammar -and $alt.Grammar.Name -eq 'commands' -and $alt.Confidence -ge 0.5) { $picked = $alt; break }",
+    "    }",
+    "  }",
+    "  $text = ''",
+    "  if ($picked -and $picked.Grammar -and $picked.Grammar.Name -eq 'commands') {",
+    "    $name = ''",
+    "    if ($picked.Semantics -and $picked.Semantics['name'] -and $picked.Semantics['name'].Value) { $name = [string]$picked.Semantics['name'].Value }",
+    "    if ([string]::IsNullOrWhiteSpace($name) -and $picked.Text) { $name = ($picked.Text -replace '^(?i)(open|launch|start)\\s+', '').Trim() }",
+    "    if (-not [string]::IsNullOrWhiteSpace($name)) { $text = 'open ' + $name.Trim() }",
+    "  } elseif ($picked -and -not [string]::IsNullOrWhiteSpace($picked.Text)) { $text = $picked.Text.Trim() }",
+    "  $text",
     "} finally { if ($engine) { $engine.Dispose() } }",
   ].join("\n");
+}
+
+function runRecognizer(command, env) {
   return new Promise((resolve, reject) => {
     const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
       shell: false,
       windowsHide: true,
+      ...(env ? { env } : {}),
     });
     listenChild = child;
     let out = "";
     let err = "";
     const timer = setTimeout(() => {
       if (!child.killed) child.kill();
-    }, 15000);
+    }, 20000);
     child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.on("data", (chunk) => { err += chunk; });
     child.on("close", (code) => {
@@ -208,48 +269,24 @@ function windowsListen() {
   });
 }
 
+function windowsListen() {
+  const commands = writeCommandFile();
+  return runRecognizer(recognizerCommand("$engine.SetInputToDefaultAudioDevice()"), {
+    ...process.env,
+    VOICE_COMMANDS: commands,
+  }).finally(() => fs.rmSync(commands, { force: true }));
+}
+
 function windowsHear(bytes) {
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
+  const commands = writeCommandFile();
   fs.writeFileSync(file, Buffer.from(bytes));
-  const command = [
-    "$ErrorActionPreference = 'Stop'",
-    "Add-Type -AssemblyName System.Speech",
-    "$list = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())",
-    "$info = $list | Where-Object { $_.Culture.Name -eq 'en-US' } | Select-Object -First 1",
-    "if (-not $info) { $info = $list | Select-Object -First 1 }",
-    "if (-not $info) { throw 'Windows has no speech recognizer installed.' }",
-    "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $info",
-    "try {",
-    "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)",
-    "  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))",
-    "  $engine.SetInputToWaveFile($env:VOICE_WAV)",
-    "  $result = $engine.Recognize()",
-    "  if ($null -eq $result -or $result.Confidence -lt 0.35 -or [string]::IsNullOrWhiteSpace($result.Text)) { '' }",
-    "  else { $result.Text.Trim() }",
-    "} finally { if ($engine) { $engine.Dispose() } }",
-  ].join("\n");
-  return new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
-      shell: false,
-      windowsHide: true,
-      env: { ...process.env, VOICE_WAV: file },
-    });
-    let out = "";
-    let err = "";
-    child.stdout.on("data", (chunk) => { out += chunk; });
-    child.stderr.on("data", (chunk) => { err += chunk; });
-    child.on("close", (code) => {
-      fs.rmSync(file, { force: true });
-      if (code !== 0) {
-        const detail = err.replace(/\s+/g, " ");
-        const friendly = /no speech recognizer/i.test(detail)
-          ? "Windows has no speech recognizer. Settings, Time & language, Speech, then add English."
-          : "Windows could not hear that recording. Speak a short English sentence, then pause.";
-        reject(new Error(friendly));
-        return;
-      }
-      else resolve(out.trim());
-    });
+  return runRecognizer(
+    recognizerCommand("$engine.SetInputToWaveFile($env:VOICE_WAV)"),
+    { ...process.env, VOICE_WAV: file, VOICE_COMMANDS: commands },
+  ).finally(() => {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(commands, { force: true });
   });
 }
 
@@ -298,4 +335,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: windowsHear, cancelListen, speak, voiceStatus, me, API };
