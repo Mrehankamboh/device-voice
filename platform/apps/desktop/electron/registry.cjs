@@ -197,11 +197,37 @@ function findApp(name) {
   return null;
 }
 
-function openByName(name, spawnImpl) {
-  const found = findApp(name);
-  if (!found) return `I could not find ${name} in the Start menu.`;
-  spawnImpl(found.file, found.args);
-  return `Opened ${found.label}.`;
+function siteFor(name) {
+  const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const known = {
+    "chat gpt": "https://chatgpt.com/",
+    chatgpt: "https://chatgpt.com/",
+    facebook: "https://www.facebook.com/",
+    instagram: "https://www.instagram.com/",
+    messenger: "https://www.messenger.com/",
+    twitter: "https://x.com/",
+    x: "https://x.com/",
+    gmail: "https://mail.google.com/",
+    google: "https://www.google.com/",
+    youtube: "https://www.youtube.com/",
+    github: "https://github.com/",
+    whatsapp: "https://web.whatsapp.com/",
+  };
+  if (known[key]) return known[key];
+  if (/^[a-z0-9][a-z0-9-]{1,40}$/.test(key)) return `https://${key}.com/`;
+  return "";
 }
 
-module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, openByName };
+function openByName(name, spawnImpl) {
+  const found = findApp(name);
+  if (found) {
+    spawnImpl(found.file, found.args);
+    return `Opened ${found.label}.`;
+  }
+  const site = siteFor(name);
+  if (!site) return `I could not find ${name}.`;
+  spawnImpl("C:\\Windows\\explorer.exe", [site]);
+  return `Opened ${name}.`;
+}
+
+module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName };

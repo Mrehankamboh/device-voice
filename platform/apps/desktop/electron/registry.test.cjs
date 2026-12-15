@@ -47,6 +47,9 @@ test("installed apps open by name and shortcuts stay in the Start menu", async (
   assert.equal(appTarget("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\magnify.exe").includes("magnify.exe"), true);
   assert.equal(appTarget("https://example.com/docs"), "https://example.com/docs");
   assert.equal(appTarget("https://user:pass@example.com/"), "");
+  assert.equal(plan("open facebook").type, "open-named");
+  assert.equal(require("./registry.cjs").siteFor("chatgpt"), "https://chatgpt.com/");
+  assert.equal(require("./registry.cjs").siteFor("chat gpt"), "https://chatgpt.com/");
   assert.equal(plan("open Movies & TV").type, "open-named");
   assert.equal(plan("open Sticky Notes (new)").name, "sticky notes (new)");
 });
