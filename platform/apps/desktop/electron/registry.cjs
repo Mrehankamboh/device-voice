@@ -245,23 +245,32 @@ function commandNames() {
   return [...names];
 }
 
+const SITE_ALIASES = {
+  face: "facebook",
+  fb: "facebook",
+  "face book": "facebook",
+};
+
 function siteFor(name) {
-  const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  let key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (SITE_ALIASES[key]) key = SITE_ALIASES[key];
   if (KNOWN_SITES[key]) return KNOWN_SITES[key];
   if (/^[a-z0-9][a-z0-9-]{1,40}$/.test(key)) return `https://${key}.com/`;
   return "";
 }
 
 function openByName(name, spawnImpl) {
-  const found = findApp(name);
+  const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const target = SITE_ALIASES[key] || name;
+  const found = findApp(target);
   if (found) {
     spawnImpl(found.file, found.args);
     return `Opened ${found.label}.`;
   }
-  const site = siteFor(name);
-  if (!site) return `I could not find ${name}.`;
+  const site = siteFor(target);
+  if (!site) return `I could not find ${target}.`;
   spawnImpl("C:\\Windows\\explorer.exe", [site]);
-  return `Opened ${name}.`;
+  return `Opened ${target}.`;
 }
 
 module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames };

@@ -10,12 +10,13 @@ export interface ReminderRow {
 }
 
 function normalizeHeard(text: string) {
-  return text
+  const heard = text
     .replace(/\bface\s+book\b/gi, "facebook")
     .replace(/\bwhat\s*s?\s*app\b/gi, "whatsapp")
     .replace(/\bchat\s+g\s*p\s*t\b/gi, "chatgpt")
     .replace(/\byou\s+tube\b/gi, "youtube")
     .replace(/\binsta\s+gram\b/gi, "instagram");
+  return heard.replace(/^(open|launch|start)\s+face\b[.?!]*$/i, "open facebook");
 }
 
 function speakWindows(text: string) {
@@ -240,15 +241,19 @@ export function usePreviewSession() {
   }, []);
 
   async function speak(text: string) {
-    if (window.desktop?.speak) {
-      const result = await window.desktop.speak(text);
-      if (result.engine === "piper" && result.audio) {
-        const player = new Audio(`data:audio/wav;base64,${result.audio}`);
-        audio.current = player;
-        await player.play();
-        return;
+    try {
+      if (window.desktop?.speak) {
+        const result = await window.desktop.speak(text);
+        if (result.engine === "piper" && result.audio) {
+          const player = new Audio(`data:audio/wav;base64,${result.audio}`);
+          audio.current = player;
+          await player.play();
+          return;
+        }
+        if (result.detail) setVoiceNote(result.detail);
       }
-      if (result.detail) setVoiceNote(result.detail);
+    } catch {
+      // Windows speaks when Piper is missing.
     }
     speakWindows(text);
   }
@@ -310,6 +315,7 @@ export function usePreviewSession() {
       const clip = await recordWav(controller.signal);
       if (controller.signal.aborted) return;
       if (!clip.heard) throw new Error("The microphone stayed silent. In Windows sound settings, choose the microphone you are using, then try again.");
+      setNotice("Working out the words.");
       const heard = await window.desktop.hear(clip.bytes);
       if (controller.signal.aborted) return;
       if (!heard.text) throw new Error("That was not clear. Speak a short English sentence, a little slower, then pause.");

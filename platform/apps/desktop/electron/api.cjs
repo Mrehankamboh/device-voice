@@ -277,6 +277,54 @@ function windowsListen() {
   }).finally(() => fs.rmSync(commands, { force: true }));
 }
 
+function localModelPaths() {
+  const dir = path.resolve(__dirname, "..", "..", "..", "..", "models", "whisper");
+  const candidates = [
+    path.join(dir, "whisper-cli.exe"),
+    path.join(dir, "main.exe"),
+    path.join(dir, "bin", "Release", "whisper-cli.exe"),
+    path.join(dir, "bin", "Release", "main.exe"),
+  ];
+  const binName = candidates.find((file) => fs.existsSync(file)) || "";
+  const bin = process.env.WHISPER_BIN && fs.existsSync(process.env.WHISPER_BIN) ? process.env.WHISPER_BIN : binName;
+  const modelFile = path.join(dir, "ggml-base.en.bin");
+  const model = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : modelFile;
+  return { bin, model: fs.existsSync(model) ? model : "" };
+}
+
+function whisperHear(bytes) {
+  const { bin, model } = localModelPaths();
+  if (!bin || !model) return windowsHear(bytes);
+  const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
+  fs.writeFileSync(file, Buffer.from(bytes));
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ["-m", model, "-f", file, "-l", "en", "-t", "4", "--no-timestamps"], {
+      cwd: path.dirname(bin),
+      shell: false,
+      windowsHide: true,
+    });
+    listenChild = child;
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      if (!child.killed) child.kill();
+    }, 45000);
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (listenChild === child) listenChild = null;
+      fs.rmSync(file, { force: true });
+      const text = out.replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim();
+      if (code !== 0 && code !== null) {
+        windowsHear(bytes).then(resolve, reject);
+        return;
+      }
+      resolve(text);
+    });
+  });
+}
+
 function windowsHear(bytes) {
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
   const commands = writeCommandFile();
@@ -313,18 +361,19 @@ async function transcribe(bytes) {
 }
 
 async function speak(text) {
-  const response = await fetch(`${API}/voice/speak`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ text }),
-  });
-  if (response.status === 503) {
-    const body = await response.json();
-    return { engine: "windows", text, detail: body.message };
+  try {
+    const response = await fetch(`${API}/voice/speak`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!response.ok) return { engine: "windows", text };
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (audio.length < 44) return { engine: "windows", text };
+    return { engine: "piper", audio: audio.toString("base64") };
+  } catch {
+    return { engine: "windows", text };
   }
-  if (!response.ok) throw new Error("Piper could not speak that reply.");
-  const audio = Buffer.from(await response.arrayBuffer());
-  return { engine: "piper", audio: audio.toString("base64") };
 }
 
 async function voiceStatus() {
@@ -335,4 +384,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: windowsHear, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, cancelListen, speak, voiceStatus, me, API };
