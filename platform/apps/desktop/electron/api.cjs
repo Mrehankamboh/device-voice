@@ -67,13 +67,47 @@ async function login() {
   return body.user;
 }
 
+let conversationId = "";
+
+async function activeConversation() {
+  if (conversationId) return conversationId;
+  try {
+    const rows = await history();
+    if (Array.isArray(rows) && rows[0] && rows[0].id) conversationId = rows[0].id;
+  } catch {
+    // A new conversation starts when the backend answers.
+  }
+  return conversationId;
+}
+
 async function chat(text) {
+  const current = await activeConversation();
   const body = await request("/ai/turn", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, ...(current ? { conversationId: current } : {}) }),
   });
+  if (body.conversationId) conversationId = body.conversationId;
   return { say: body.text, source: body.source, conversationId: body.conversationId, confirm: body.confirm || null, clientAction: body.clientAction || null };
+}
+
+async function conversation(id) {
+  return request(`/history/${encodeURIComponent(id)}`);
+}
+
+async function remember(userText, assistantText) {
+  const current = await activeConversation();
+  const body = await request("/history/note", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      userText: String(userText).slice(0, 400),
+      assistantText: String(assistantText).slice(0, 400),
+      ...(current ? { conversationId: current } : {}),
+    }),
+  });
+  if (body.conversationId) conversationId = body.conversationId;
+  return body;
 }
 
 async function history(query = "") {
@@ -122,6 +156,7 @@ async function setSharing(enabled) {
 }
 
 async function clearHistory() {
+  conversationId = "";
   return request("/history", { method: "DELETE" });
 }
 
@@ -155,6 +190,10 @@ async function setReminderDone(id, done) {
 let listenChild = null;
 
 function cancelListen() {
+  if (hearAbort) {
+    hearAbort.abort();
+    hearAbort = null;
+  }
   const child = listenChild;
   listenChild = null;
   if (child && !child.killed) child.kill();
@@ -278,7 +317,11 @@ function windowsListen() {
 }
 
 function localModelPaths() {
-  const dir = path.resolve(__dirname, "..", "..", "..", "..", "models", "whisper");
+  const dirs = [
+    path.resolve(__dirname, "..", "..", "..", "..", "models", "whisper"),
+    path.resolve(path.dirname(process.execPath), "..", "..", "..", "..", "..", "models", "whisper"),
+  ];
+  const dir = dirs.find((folder) => fs.existsSync(path.join(folder, "ggml-base.en.bin"))) || dirs[0];
   const candidates = [
     path.join(dir, "whisper-cli.exe"),
     path.join(dir, "main.exe"),
@@ -287,18 +330,74 @@ function localModelPaths() {
   ];
   const binName = candidates.find((file) => fs.existsSync(file)) || "";
   const bin = process.env.WHISPER_BIN && fs.existsSync(process.env.WHISPER_BIN) ? process.env.WHISPER_BIN : binName;
+  const serverCandidates = [
+    path.join(dir, "whisper-server.exe"),
+    path.join(dir, "bin", "Release", "whisper-server.exe"),
+  ];
+  const server = serverCandidates.find((file) => fs.existsSync(file)) || "";
   const modelFile = path.join(dir, "ggml-base.en.bin");
   const model = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : modelFile;
-  return { bin, model: fs.existsSync(model) ? model : "" };
+  return { bin, server, model: fs.existsSync(model) ? model : "" };
 }
 
-function whisperHear(bytes) {
+const HEAR_PORT = 8178;
+const HEAR_URL = `http://127.0.0.1:${HEAR_PORT}`;
+const HEAR_PROMPT = "open whatsapp. open whatsapp chat. call. call on whatsapp. message on whatsapp. open facebook.";
+let hearServer = null;
+let hearReady = null;
+let hearAbort = null;
+
+function hearServerUp() {
+  return fetch(HEAR_URL, { signal: AbortSignal.timeout(500) }).then((response) => response.status < 500).catch(() => false);
+}
+
+function warmHear() {
+  const { server, model } = localModelPaths();
+  if (!server || !model) return Promise.resolve(false);
+  if (!hearReady) {
+    hearReady = hearServerUp().then(async (up) => {
+      if (up) return true;
+      hearServer = spawn(server, [
+        "-m", model,
+        "--host", "127.0.0.1",
+        "--port", String(HEAR_PORT),
+        "-l", "en",
+        "-t", "4",
+        "--beam-size", "1",
+        "--best-of", "1",
+        "--no-timestamps",
+        "--suppress-nst",
+        "--prompt", HEAR_PROMPT,
+        "--carry-initial-prompt",
+      ], {
+        cwd: path.dirname(server),
+        shell: false,
+        windowsHide: true,
+      });
+      hearServer.stdout.on("data", () => {});
+      hearServer.stderr.on("data", () => {});
+      hearServer.on("close", () => {
+        hearServer = null;
+        hearReady = null;
+      });
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (await hearServerUp()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      hearReady = null;
+      return false;
+    }).catch(() => false);
+  }
+  return hearReady;
+}
+
+function whisperCli(bytes) {
   const { bin, model } = localModelPaths();
   if (!bin || !model) return windowsHear(bytes);
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
   fs.writeFileSync(file, Buffer.from(bytes));
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-m", model, "-f", file, "-l", "en", "-t", "4", "--no-timestamps"], {
+    const child = spawn(bin, ["-m", model, "-f", file, "-l", "en", "-t", "4", "--beam-size", "1", "--best-of", "1", "--no-timestamps", "--prompt", HEAR_PROMPT], {
       cwd: path.dirname(bin),
       shell: false,
       windowsHide: true,
@@ -323,6 +422,29 @@ function whisperHear(bytes) {
       resolve(text);
     });
   });
+}
+
+async function whisperHear(bytes) {
+  if (!await warmHear()) return whisperCli(bytes);
+  const form = new FormData();
+  form.set("file", new Blob([Buffer.from(bytes)], { type: "audio/wav" }), "speech.wav");
+  form.set("response_format", "json");
+  form.set("temperature", "0");
+  form.set("language", "en");
+  const controller = new AbortController();
+  hearAbort = controller;
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`${HEAR_URL}/inference`, { method: "POST", body: form, signal: controller.signal });
+    if (!response.ok) return whisperCli(bytes);
+    const body = await response.json();
+    return String(body.text || "").replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim();
+  } catch {
+    return whisperCli(bytes);
+  } finally {
+    clearTimeout(timer);
+    if (hearAbort === controller) hearAbort = null;
+  }
 }
 
 function windowsHear(bytes) {
@@ -384,4 +506,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, warmHear, cancelListen, speak, voiceStatus, me, API };

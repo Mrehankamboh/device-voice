@@ -143,7 +143,7 @@ export class AiService {
       this.prisma.user.findUnique({ where: { id: userId } }),
       this.prisma.userSettings.findUnique({ where: { userId } }),
       this.prisma.userMemory.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 8 }),
-      this.prisma.message.findMany({ where: { conversationId }, orderBy: { createdAt: "asc" }, take: 12 }),
+      this.prisma.message.findMany({ where: { conversation: { userId } }, orderBy: { createdAt: "desc" }, take: 20 }),
     ]);
     let model = DEFAULT_MODEL;
     try {
@@ -152,10 +152,14 @@ export class AiService {
       return { direct: { text: PAID_MODEL_MESSAGE, source: "unavailable" } };
     }
     const note = await publicInfo(text);
+    const recentMessages = messages.slice().reverse().map((item) => ({
+      role: item.role === "assistant" ? "model" as const : "user" as const,
+      text: item.text,
+    }));
     const key = process.env.GEMINI_API_KEY?.trim();
     if (!key) {
       if (note) return { direct: { text: note, source: "command" } };
-      const fallback = await this.localFallback("You are a personal assistant. Keep replies short.", [{ role: "user", text: text.slice(0, 400) }]);
+      const fallback = await this.localFallback("You are a personal assistant. Keep replies short. Continue from the earlier messages.", recentMessages);
       return { direct: fallback };
     }
     const shaped = geminiRequest({
@@ -163,7 +167,7 @@ export class AiService {
       name: user?.name || "",
       language: settings?.language || "en",
       memories: memories.map((item) => item.note),
-      messages: messages.map((item) => ({ role: item.role, text: item.text })),
+      messages: recentMessages,
       note,
     });
     if ("blocked" in shaped) return note ? { direct: { text: note, source: "command" } } : { direct: { text: shaped.blocked, source: "unavailable" } };

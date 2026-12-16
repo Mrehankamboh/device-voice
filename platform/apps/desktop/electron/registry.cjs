@@ -37,8 +37,152 @@ function httpsUrl(raw) {
   return url;
 }
 
-function plan(text, now = new Date()) {
-  const phrase = clean(text);
+function phoneDigits(raw) {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) digits = `92${digits.slice(1)}`;
+  if (digits.length < 8 || digits.length > 15) return "";
+  return digits;
+}
+
+function peopleFrom(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const name = appName(row && row.name);
+    const phone = phoneDigits(row && row.phone);
+    return name && phone ? { name, phone } : null;
+  }).filter(Boolean);
+}
+
+function readContacts() {
+  const file = process.env.APPDATA ? path.join(process.env.APPDATA, "Voice", "contacts.json") : "";
+  const rows = [];
+  if (file) {
+    try {
+      rows.push(...JSON.parse(fs.readFileSync(file, "utf8")));
+    } catch {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "[]\n");
+      } catch {
+        // The call still works when the number is spoken.
+      }
+    }
+  }
+  const folder = process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "Contacts") : "";
+  if (folder) {
+    let names = [];
+    try {
+      names = fs.readdirSync(folder).filter((name) => name.toLowerCase().endsWith(".contact"));
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      let text = "";
+      try {
+        text = fs.readFileSync(path.join(folder, name), "utf8");
+      } catch {
+        continue;
+      }
+      const given = (text.match(/<(?:[\w-]+:)?GivenName>([^<]*)</) || [])[1] || "";
+      const family = (text.match(/<(?:[\w-]+:)?FamilyName>([^<]*)</) || [])[1] || "";
+      const number = (text.match(/<(?:[\w-]+:)?Number>([^<]*)</) || [])[1] || "";
+      rows.push({ name: `${given} ${family}`.trim(), phone: number });
+    }
+  }
+  return peopleFrom(rows);
+}
+
+function resolvePerson(raw, contacts) {
+  const spoken = String(raw || "").trim().replace(/^(?:to|for)\s+/, "").replace(/\s+on\s+whatsapp$/, "");
+  const named = appName(spoken);
+  const direct = phoneDigits(spoken);
+  if (direct && spoken.replace(/\D/g, "").length >= 8) return { label: named || "that number", phone: direct };
+  if (!named) return { label: "", phone: "" };
+  const wanted = named.toLowerCase();
+  const list = peopleFrom(contacts);
+  let chosen = list.find((row) => row.name.toLowerCase() === wanted);
+  if (!chosen && wanted.length >= 3) {
+    const prefix = list.filter((row) => row.name.toLowerCase().startsWith(wanted));
+    if (prefix.length === 1) chosen = prefix[0];
+  }
+  if (!chosen) return { label: named, phone: "" };
+  return { label: chosen.name, phone: chosen.phone };
+}
+
+function allowedLink(url) {
+  return url === "https://web.whatsapp.com/"
+    || /^https:\/\/web\.whatsapp\.com\/send\?phone=\d{8,15}$/.test(url)
+    || /^tel:\+\d{8,15}$/.test(url);
+}
+
+function whatsappSearch(label, placeCall) {
+  return {
+    type: "whatsapp-search",
+    who: label,
+    call: Boolean(placeCall),
+    say: placeCall ? `Calling ${label} on WhatsApp.` : `Opening the WhatsApp chat with ${label}.`,
+  };
+}
+
+function messageBody(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text.length > 200 || blocked(text)) return "";
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} .,'!?+-]{0,199}$/u.test(text)) return "";
+  return text;
+}
+
+function messageRequest(text, contacts) {
+  const source = String(text || "").trim().replace(/[“”]/g, '"');
+  const match = source.match(/^(?:message|text)\s+(.+?)\s+"([^"]+)"\s+on whatsapp[.?!]*$/i);
+  if (!match) return null;
+  const person = resolvePerson(match[1], contacts);
+  const body = messageBody(match[2]);
+  if (!person.label || !body) return { type: "refuse", say: "That action is not allowed." };
+  return {
+    type: "whatsapp-search",
+    who: person.label,
+    call: false,
+    text: body,
+    say: `Sent "${body}" to ${person.label} on WhatsApp.`,
+  };
+}
+
+function looseCall(phrase, contacts, phoneCalls) {
+  if (!/\b(call|calls|dial|phone)\b/.test(phrase)) return null;
+  const whatsapp = /\bwhatsapp\b/.test(phrase);
+  const match = phrase.match(/\+?\d[\d\s().-]{6,}\d/);
+  const phone = match ? phoneDigits(match[0]) : "";
+  if (phone && (whatsapp || !phoneCalls)) return { type: "whatsapp-number", phone, call: true, say: "Calling that number on WhatsApp." };
+  if (phone) return { type: "open-link", url: `tel:+${phone}`, say: "Calling that number." };
+  const name = phrase
+    .replace(/\b(now|please|can you|could you|would you|do you|will you|kindly|just)\b/g, " ")
+    .replace(/\b(call|calls|dial|phone|of|to|for|this|that|the|a|an|number|in|on|whatsapp|me)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const person = resolvePerson(name, contacts);
+  if (!person.label) return null;
+  if (person.phone && (whatsapp || !phoneCalls)) return { type: "whatsapp-number", phone: person.phone, call: true, say: `Calling ${person.label} on WhatsApp.` };
+  if (person.phone) return { type: "open-link", url: `tel:+${person.phone}`, say: `Calling ${person.label}.` };
+  return whatsappSearch(person.label, true);
+}
+
+function chatByName(who, contacts) {
+  const person = resolvePerson(who, contacts);
+  if (!person.label) return { type: "refuse", say: "That action is not allowed." };
+  if (!person.phone) return whatsappSearch(person.label);
+  return { type: "open-link", url: `https://web.whatsapp.com/send?phone=${person.phone}`, say: `Opened the WhatsApp chat with ${person.label}.` };
+}
+
+function reachPerson(who, contacts, phoneCalls, whatsapp) {
+  const person = resolvePerson(who, contacts);
+  if (!person.label) return { type: "refuse", say: "That action is not allowed." };
+  if (!person.phone) return whatsappSearch(person.label, true);
+  if (whatsapp || !phoneCalls) return { type: "whatsapp-number", phone: person.phone, call: true, say: `Calling ${person.label} on WhatsApp.` };
+  return { type: "open-link", url: `tel:+${person.phone}`, say: `Calling ${person.label}.` };
+}
+
+function plan(text, now = new Date(), options = {}) {
+  const phrase = clean(text).replace(/\b(daiel|dail)\b/g, "dial");
   if (!phrase || phrase.length > 400 || blocked(text)) {
     return { type: "refuse", say: "That action is not allowed." };
   }
@@ -58,6 +202,29 @@ function plan(text, now = new Date()) {
     if (reminder[1].includes("tomorrow")) due.setHours(9, 0, 0, 0);
     return { type: "reminder", title: reminder[1].replace(/\s+tomorrow$/, ""), dueAt: due.toISOString() };
   }
+  const contacts = options.contacts || [];
+  const phoneCalls = options.phoneCalls !== false;
+  if (/^(?:open|launch|start) whatsapp(?: app| chats?)?$/.test(phrase) || phrase === "open whatsapp chat") {
+    return { type: "open-link", url: "https://web.whatsapp.com/", say: "Opened WhatsApp chats." };
+  }
+  const namedChat = phrase.match(/^(?:open|launch|start) whatsapp chat with (.+)$/) || phrase.match(/^open chat with (.+)$/);
+  if (namedChat) return chatByName(namedChat[1], contacts);
+  const searched = phrase.match(/^(?:please\s+)?(?:search|find)(?:\s+for)?\s+(.+?)\s+(?:in|on)\s+whatsapp(?:\s+search(?:\s+bar)?)?$/);
+  if (searched) {
+    const person = resolvePerson(searched[1], contacts);
+    if (!person.label) return { type: "refuse", say: "That action is not allowed." };
+    return whatsappSearch(person.label);
+  }
+  const requested = messageRequest(text, contacts);
+  if (requested) return requested;
+  const message = phrase.match(/^(?:message|text) (.+?) on whatsapp$/);
+  if (message) return chatByName(message[1], contacts);
+  const waCall = phrase.match(/^(?:whatsapp call|call) (.+?) on whatsapp$/);
+  if (waCall) return reachPerson(waCall[1], contacts, phoneCalls, true);
+  const call = phrase.match(/^(?:please\s+)?(?:make\s+a\s+)?(?:phone\s+)?call (.+)$/) || phrase.match(/^dial (.+)$/);
+  if (call) return reachPerson(call[1], contacts, phoneCalls, false);
+  const spoken = looseCall(phrase, contacts, phoneCalls);
+  if (spoken) return spoken;
   const open = phrase.match(/^(?:open|launch|start)\s+(.+)$/);
   if (open) {
     const name = open[1];
@@ -77,8 +244,33 @@ function plan(text, now = new Date()) {
   return { type: "chat", text: text.trim() };
 }
 
+let telCache = null;
+
+function telRegistered() {
+  if (telCache != null) return telCache;
+  const keys = ["HKCU\\Software\\Classes\\tel", "HKLM\\Software\\Classes\\tel"];
+  if (keys.some((key) => spawnSync("reg.exe", ["query", key], { shell: false, windowsHide: true, timeout: 4000 }).status === 0)) {
+    telCache = true;
+    return true;
+  }
+  const listed = spawnSync("powershell.exe", ["-NoProfile", "-Command", "if (Get-AppxPackage -Name Microsoft.YourPhone) { 'yes' }"], {
+    shell: false,
+    windowsHide: true,
+    timeout: 8000,
+    encoding: "utf8",
+  });
+  telCache = String(listed.stdout || "").includes("yes");
+  return telCache;
+}
+
 function run(text, deps, now) {
-  const action = plan(text, now);
+  const phrase = clean(String(text || "")).replace(/\b(daiel|dail)\b/g, "dial");
+  const personal = /\b(call|dial|whatsapp|message|text)\b/.test(phrase) || phrase.includes("chat with");
+  const wantsPhone = /\b(call|dial)\b/.test(phrase) && !/\bwhatsapp\b/.test(phrase);
+  const action = plan(text, now, personal ? {
+    contacts: Array.isArray(deps.contacts) ? deps.contacts : readContacts(),
+    phoneCalls: typeof deps.phoneCalls === "boolean" ? deps.phoneCalls : wantsPhone && !/on whatsapp$/.test(phrase) ? telRegistered() : false,
+  } : {});
   if (action.type === "refuse" || action.type === "say") return Promise.resolve({ say: action.say, source: "command" });
   if (action.type === "chat") return deps.chat(action.text);
   if (action.type === "system") return Promise.resolve({ say: deps.system(), source: "command" });
@@ -96,6 +288,18 @@ function run(text, deps, now) {
   if (action.type === "open-url") {
     deps.spawn("C:\\Windows\\explorer.exe", [action.url]);
     return Promise.resolve({ say: `Opened ${action.label}.`, source: "command" });
+  }
+  if (action.type === "open-link") {
+    if (!allowedLink(action.url)) return Promise.resolve({ say: "That action is not allowed.", source: "command" });
+    deps.spawn("C:\\Windows\\explorer.exe", [action.url]);
+    return Promise.resolve({ say: action.say, source: "command" });
+  }
+  if (action.type === "whatsapp-search" || action.type === "whatsapp-number") {
+    const target = action.who || action.phone;
+    const say = deps.searchWhatsapp
+      ? deps.searchWhatsapp(target, { call: Boolean(action.call), phone: action.phone || "", text: action.text || "" })
+      : searchWhatsapp(target, { call: Boolean(action.call), phone: action.phone || "", text: action.text || "" });
+    return Promise.resolve({ say: say || action.say, source: "command" });
   }
   return Promise.resolve({ say: "That action is not allowed.", source: "command" });
 }
@@ -142,9 +346,19 @@ function appTarget(id) {
   return "";
 }
 
+const foundApps = new Map();
+
 function findApp(name) {
   const wanted = appName(name);
   if (!wanted) return null;
+  const key = wanted.toLowerCase();
+  if (foundApps.has(key)) return foundApps.get(key);
+  const found = searchApp(wanted);
+  foundApps.set(key, found);
+  return found;
+}
+
+function searchApp(wanted) {
   const command = [
     "$ErrorActionPreference = 'Stop'",
     "$wanted = $env:VOICE_APP",
@@ -259,6 +473,210 @@ function siteFor(name) {
   return "";
 }
 
+const whatsappSearchScript = [
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName UIAutomationClient",
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "if (-not ('VoiceClick' -as [type])) { Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class VoiceClick { [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r); [DllImport(\"user32.dll\")] public static extern void mouse_event(int f, int x, int y, int b, int e); public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } }' }",
+  "$shell = New-Object -ComObject WScript.Shell",
+  "$who = [string]$env:VOICE_WHO",
+  "if ($who -notmatch '^[\\p{L}\\p{N}][\\p{L}\\p{N} .''+&()_-]{0,79}$') { exit 4 }",
+  "function Chat-Search($root) {",
+  "  $edit = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)",
+  "  foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $edit)) {",
+  "    $n = [string]$item.Current.Name",
+  "    if ($n -match 'address|type a message|message to') { continue }",
+  "    $w = $item.Current.BoundingRectangle.Width",
+  "    if ($w -lt 180 -or $w -gt 900) { continue }",
+  "    if ($n -eq '' -or $n -match 'start a new chat') { return $item }",
+  "  }",
+  "  return $null",
+  "}",
+  "function Click-Point($target, $proc, $root) {",
+  "  $point = New-Object System.Windows.Point",
+  "  if (-not $target.TryGetClickablePoint([ref]$point)) { return $false }",
+  "  $win = New-Object VoiceClick+RECT",
+  "  [void][VoiceClick]::GetWindowRect($proc.MainWindowHandle, [ref]$win)",
+  "  $uia = $root.Current.BoundingRectangle",
+  "  if ($uia.Width -le 0 -or $uia.Height -le 0) { return $false }",
+  "  $x = [int]($win.Left + ($point.X - $uia.X) * (($win.Right - $win.Left) / $uia.Width))",
+  "  $y = [int]($win.Top + ($point.Y - $uia.Y) * (($win.Bottom - $win.Top) / $uia.Height))",
+  "  if ($x -lt $win.Left -or $x -gt $win.Right -or $y -lt $win.Top -or $y -gt $win.Bottom) { return $false }",
+  "  [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)",
+  "  Start-Sleep -Milliseconds 120",
+  "  [VoiceClick]::mouse_event(2, 0, 0, 0, 0)",
+  "  [VoiceClick]::mouse_event(4, 0, 0, 0, 0)",
+  "  return $true",
+  "}",
+  "function Place-Call($proc) {",
+  "  if ($env:VOICE_CALL -ne '1') { return $true }",
+  "  $until = (Get-Date).AddSeconds(8)",
+  "  while ((Get-Date) -lt $until) {",
+  "    $live = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "    $buttonType = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)",
+  "    $bestButton = $null",
+  "    $top = [double]::MaxValue",
+  "    foreach ($item in $live.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType)) {",
+  "      if ([string]$item.Current.Name -ne 'Voice call') { continue }",
+  "      $y = $item.Current.BoundingRectangle.Y",
+  "      if ($y -lt $top) { $top = $y; $bestButton = $item }",
+  "    }",
+  "    if ($bestButton -and (Click-Point $bestButton $proc $live)) { return $true }",
+  "    Start-Sleep -Milliseconds 400",
+  "  }",
+  "  return $false",
+  "}",
+  "function Send-Text($proc, $who) {",
+  "  $note = [string]$env:VOICE_TEXT",
+  "  if (-not $note) { return $true }",
+  "  if ($note.Length -gt 200) { return $false }",
+  "  $until = (Get-Date).AddSeconds(6)",
+  "  while ((Get-Date) -lt $until) {",
+  "    $live = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "    $editType = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)",
+  "    $box = $null",
+  "    foreach ($item in $live.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editType)) {",
+  "      $n = [string]$item.Current.Name",
+  "      if ($n -match '(?i)^type a message' -and $n -match ('(?i)' + [regex]::Escape($who))) { $box = $item; break }",
+  "    }",
+  "    if ($box) {",
+  "      if (-not (Click-Point $box $proc $live)) { return $false }",
+  "      Start-Sleep -Milliseconds 200",
+  "      $focused = [string][System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name",
+  "      if ($focused -notmatch '(?i)^type a message') { return $false }",
+  "      $keys = $note -replace '([+^%~(){}\\[\\]])', '{$1}'",
+  "      $shell.SendKeys($keys)",
+  "      $sendUntil = (Get-Date).AddSeconds(3)",
+  "      $send = $null",
+  "      while ((Get-Date) -lt $sendUntil) {",
+  "        Start-Sleep -Milliseconds 250",
+  "        $live = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "        $buttonType = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)",
+  "        foreach ($item in $live.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType)) {",
+  "          if ([string]$item.Current.Name -eq 'Send') { $send = $item; break }",
+  "        }",
+  "        if ($send) { break }",
+  "      }",
+  "      if (-not $send -or -not (Click-Point $send $proc $live)) { return $false }",
+  "      return $true",
+  "    }",
+  "    Start-Sleep -Milliseconds 400",
+  "  }",
+  "  return $false",
+  "}",
+  "function WhatsApp-Process {",
+  "  return Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'WhatsApp' } | Select-Object -First 1",
+  "}",
+  "if (-not (WhatsApp-Process)) {",
+  "  $app = Get-StartApps | Where-Object { $_.Name -match '^WhatsApp' } | Select-Object -First 1",
+  "  if ($app -and [string]$app.AppID -match '^[A-Za-z0-9][A-Za-z0-9._!-]+$') {",
+  "    Start-Process explorer.exe ('shell:AppsFolder\\' + $app.AppID)",
+  "  } else {",
+  "    Start-Process explorer.exe 'https://web.whatsapp.com/'",
+  "  }",
+  "}",
+  "$deadline = (Get-Date).AddSeconds(18)",
+  "$box = $null",
+  "$root = $null",
+  "$proc = $null",
+  "while ((Get-Date) -lt $deadline) {",
+  "  $proc = WhatsApp-Process",
+  "  if ($proc) {",
+  "    [void]$shell.AppActivate([int]$proc.Id)",
+  "    $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "    $box = Chat-Search $root",
+  "    if ($box) { break }",
+  "  }",
+  "  Start-Sleep -Milliseconds 400",
+  "}",
+  "if (-not $box) { exit 3 }",
+  "try { $box.SetFocus() } catch {}",
+  "$value = $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)",
+  "$value.SetValue($who)",
+  "$pattern = '(?i)^' + [regex]::Escape($who) + '\\b'",
+  "$tail = if ($who -match '^\\d{8,15}$' -and $who.Length -ge 10) { $who.Substring($who.Length - 10) } else { '' }",
+  "$picks = @()",
+  "$untilRows = (Get-Date).AddSeconds(8)",
+  "while ((Get-Date) -lt $untilRows -and $picks.Count -eq 0) {",
+  "  Start-Sleep -Milliseconds 400",
+  "  $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "  $win = New-Object VoiceClick+RECT",
+  "  [void][VoiceClick]::GetWindowRect($proc.MainWindowHandle, [ref]$win)",
+  "  $uia = $root.Current.BoundingRectangle",
+  "  foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {",
+  "    $n = [string]$item.Current.Name",
+  "    if ($n.Length -gt 80 -or $item.Current.ControlType.ProgrammaticName -ne 'ControlType.DataItem') { continue }",
+  "    $digits = $n -replace '\\D', ''",
+  "    if (-not (($tail -and $digits.EndsWith($tail)) -or ($n -match $pattern))) { continue }",
+  "    $point = New-Object System.Windows.Point",
+  "    if (-not $item.TryGetClickablePoint([ref]$point) -or $uia.Width -le 0) { continue }",
+  "    $x = [int]($win.Left + ($point.X - $uia.X) * (($win.Right - $win.Left) / $uia.Width))",
+  "    $y = [int]($win.Top + ($point.Y - $uia.Y) * (($win.Bottom - $win.Top) / $uia.Height))",
+  "    if ($x -lt $win.Left -or $x -gt $win.Right -or $y -lt $win.Top -or $y -gt $win.Bottom) { continue }",
+  "    $picks += [pscustomobject]@{ X = $x; Item = $item }",
+  "  }",
+  "}",
+  "foreach ($pick in ($picks | Sort-Object X | Select-Object -First 3)) {",
+  "  $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)",
+  "  if (-not (Click-Point $pick.Item $proc $root)) { continue }",
+  "  Start-Sleep -Milliseconds 700",
+  "  if ($env:VOICE_TEXT) {",
+  "    if (Send-Text $proc $who) { exit 0 }",
+  "    continue",
+  "  }",
+  "  if (Place-Call $proc) { exit 0 }",
+  "}",
+  "if ($picks.Count -gt 0) { if ($env:VOICE_TEXT) { exit 7 } else { exit 6 } }",
+  "if ($env:VOICE_URL -match '^https://web\\.whatsapp\\.com/send\\?phone=\\d{8,15}$') {",
+  "  $editType = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)",
+  "  $bar = $null",
+  "  foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editType)) {",
+  "    if ([string]$item.Current.Name -eq 'Address and search bar') { $bar = $item; break }",
+  "  }",
+  "  if (-not $bar) { exit 5 }",
+  "  try { $bar.SetFocus() } catch { if (-not (Click-Point $bar $proc $root)) { exit 5 } }",
+  "  Start-Sleep -Milliseconds 200",
+  "  if ([string][System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -ne 'Address and search bar') { exit 5 }",
+  "  $bar.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($env:VOICE_URL)",
+  "  Start-Sleep -Milliseconds 150",
+  "  if ([string][System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -ne 'Address and search bar') { exit 5 }",
+  "  $shell.SendKeys('{ENTER}')",
+  "  Start-Sleep -Milliseconds 1500",
+  "  if (Place-Call $proc) { exit 0 }",
+  "  exit 6",
+  "}",
+  "exit 5",
+].join("\n");
+
+function searchWhatsapp(name, options = {}) {
+  const phone = /^\d{8,15}$/.test(options.phone || "") ? options.phone : "";
+  const who = phone || appName(name);
+  const text = messageBody(options.text || "");
+  if (!who) return "That action is not allowed.";
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", whatsappSearchScript], {
+    shell: false,
+    windowsHide: true,
+    timeout: 40000,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      VOICE_WHO: who,
+      VOICE_CALL: options.call ? "1" : "0",
+      VOICE_TEXT: text,
+      VOICE_URL: phone ? `https://web.whatsapp.com/send?phone=${phone}` : "",
+    },
+  });
+  if (result.status === 0) {
+    if (text) return `Sent "${text}" to ${who} on WhatsApp.`;
+    return options.call ? `Calling ${who} on WhatsApp.` : `Opening the WhatsApp chat with ${who}.`;
+  }
+  if (result.status === 3) return "WhatsApp is open, but the search box was not ready. Sign in, then say the name again.";
+  if (result.status === 5) return `I could not find ${who} in WhatsApp.`;
+  if (result.status === 6) return "WhatsApp is open, but the call button was not ready.";
+  if (result.status === 7) return "WhatsApp is open, but the message box was not ready.";
+  return "WhatsApp did not open.";
+}
+
 function openByName(name, spawnImpl) {
   const key = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
   const target = SITE_ALIASES[key] || name;
@@ -273,4 +691,4 @@ function openByName(name, spawnImpl) {
   return `Opened ${target}.`;
 }
 
-module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames };
+module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames, phoneDigits, allowedLink };

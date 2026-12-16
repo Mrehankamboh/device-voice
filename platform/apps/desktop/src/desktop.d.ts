@@ -22,6 +22,7 @@ declare global {
       close: () => void;
       turn: (text: string) => Promise<DesktopReply>;
       history: (query?: string) => Promise<Array<{ id: string; title: string; messages: Array<{ role: string; text: string }> }>>;
+      conversation: (id: string) => Promise<{ id: string; messages: Array<{ role: string; text: string; createdAt?: string }> } | null>;
       memories: () => Promise<Array<{ id: string; note: string }>>;
       addMemory: (note: string) => Promise<unknown>;
       updateMemory: (id: string, note: string) => Promise<unknown>;

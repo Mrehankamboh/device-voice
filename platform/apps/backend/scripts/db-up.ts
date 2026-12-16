@@ -1,9 +1,11 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { Client } from "pg";
 
+const databaseDir = join(__dirname, "../.pgdata");
 const pg = new EmbeddedPostgres({
-  databaseDir: join(__dirname, "../.pgdata"),
+  databaseDir,
   port: 5432,
   user: "voice",
   password: "voice",
@@ -12,7 +14,7 @@ const pg = new EmbeddedPostgres({
 });
 
 async function main() {
-  await pg.initialise();
+  if (!existsSync(join(databaseDir, "PG_VERSION"))) await pg.initialise();
   await pg.start();
   const admin = new Client({ user: "voice", password: "voice", host: "127.0.0.1", port: 5432, database: "postgres" });
   await admin.connect();

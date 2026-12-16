@@ -22,13 +22,13 @@ export function geminiRequest(input: {
   if (!input.share) return { blocked: SHARING_OFF };
   const language = input.language === "ur" ? "Urdu" : input.language === "hi" ? "Hindi" : "English";
   const memories = input.memories.map(redact).filter((note) => note && note !== "[redacted]").slice(0, 4);
-  const contents = input.messages.slice(-6).map((item) => ({
+  const contents = input.messages.slice(-16).map((item) => ({
     role: item.role === "assistant" ? "model" as const : "user" as const,
     text: redact(item.text),
   }));
   return {
     system: [
-      "You are a personal assistant. Keep replies short.",
+      "You are a personal assistant. Keep replies short. Use the earlier messages in this chat when the user refers to them.",
       `Reply in ${language}. The user's first name is ${input.name.slice(0, 40) || "there"}.`,
       "Do not ask for a password, payment card, or API key.",
       "Answer every question in short sentences. Never reply with JSON or invent a tool.",

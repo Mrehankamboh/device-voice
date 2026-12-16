@@ -116,7 +116,7 @@ function confirm(action) {
 }
 
 async function turn(text) {
-  return run(String(text || ""), {
+  const result = await run(String(text || ""), {
     spawn: launch,
     confirm,
     system: systemInfo,
@@ -129,12 +129,20 @@ async function turn(text) {
       if (result.clientAction?.type === "open-url" && String(result.clientAction.url).startsWith("https://")) {
         launch("C:\\Windows\\explorer.exe", [result.clientAction.url]);
       }
-      return { say: result.say, source: result.source, confirm: result.confirm || null };
+      return { say: result.say, source: result.source, confirm: result.confirm || null, saved: true };
     },
     reminders: () => api.reminders(),
     addReminder: (title, dueAt) => api.addReminder(title, dueAt),
     openNamed: (name) => openByName(name, (file, args) => spawn(file, args, { shell: false, windowsHide: false })),
   });
+  if (result && result.source === "command" && !result.saved) {
+    try {
+      await api.remember(text, result.say);
+    } catch {
+      // The reply is still shown if history is briefly offline.
+    }
+  }
+  return result;
 }
 
 function createWindow() {
@@ -219,6 +227,7 @@ app.whenReady().then(async () => {
   if (prefs.startup) app.setLoginItemSettings({ openAtLogin: true });
   createWindow();
   createTray();
+  void api.warmHear();
   try {
     await api.login();
   } catch {
@@ -268,6 +277,10 @@ ipcMain.handle("assistant:turn", guard((text) => {
 ipcMain.handle("assistant:history", guard((query) => {
   if (query != null && typeof query !== "string") throw new Error("That search is not valid.");
   return api.history(typeof query === "string" ? query : "");
+}));
+ipcMain.handle("assistant:conversation", guard((id) => {
+  if (typeof id !== "string" || !/^[A-Za-z0-9-]{8,80}$/.test(id)) throw new Error("That conversation is not valid.");
+  return api.conversation(id);
 }));
 ipcMain.handle("assistant:memories", guard(() => api.memories()));
 ipcMain.handle("assistant:memory-add", guard((note) => {

@@ -15,7 +15,8 @@ function normalizeHeard(text: string) {
     .replace(/\bwhat\s*s?\s*app\b/gi, "whatsapp")
     .replace(/\bchat\s+g\s*p\s*t\b/gi, "chatgpt")
     .replace(/\byou\s+tube\b/gi, "youtube")
-    .replace(/\binsta\s+gram\b/gi, "instagram");
+    .replace(/\binsta\s+gram\b/gi, "instagram")
+    .replace(/\bcall\s+to\s+/gi, "call ");
   return heard.replace(/^(open|launch|start)\s+face\b[.?!]*$/i, "open facebook");
 }
 
@@ -158,7 +159,7 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
       } else if (heard) {
         silenceMs += frameMs;
       }
-      if ((heard && silenceMs > 1200) || elapsedMs > 12000 || (!heard && elapsedMs > 5000)) finish();
+      if ((heard && silenceMs > 800) || elapsedMs > 12000 || (!heard && elapsedMs > 4000)) finish();
     };
   });
   source.connect(processor);
@@ -223,13 +224,20 @@ export function usePreviewSession() {
     setMemories(await window.desktop.memories());
     setNotes(await window.desktop.notes());
     const past = await window.desktop.history();
-    const lines = past.flatMap((item) => item.messages.map((message) => ({
-      id: `${item.id}-${message.text.slice(0, 12)}`,
+    const latest = past[0];
+    const threads = window.desktop.conversation
+      ? (await Promise.all(past.slice(0, 6).map((item) => window.desktop!.conversation(item.id)))).filter((item) => item && item.messages)
+      : [];
+    const source = threads.length
+      ? threads.flatMap((item) => item!.messages).sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).slice(-24)
+      : past.flatMap((item) => item.messages);
+    const lines = source.slice(-24).map((message, index) => ({
+      id: `${latest?.id || "chat"}-${index}`,
       role: message.role === "assistant" ? "assistant" as const : "user" as const,
       text: message.text,
-      at: item.title,
-    })));
-    if (lines.length) setMessages(lines.slice(-20));
+      at: "createdAt" in message && message.createdAt ? formatClock(new Date(message.createdAt)) : "",
+    }));
+    if (lines.length) setMessages(lines);
   }
 
   useEffect(() => {

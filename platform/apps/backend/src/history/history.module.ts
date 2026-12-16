@@ -1,8 +1,26 @@
-import { Controller, Delete, Get, Module, Param, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Module, Param, Post, Query } from "@nestjs/common";
+import { IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
 import { PrismaService } from "../prisma/prisma.service";
+
+class NoteDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(400)
+  userText!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(400)
+  assistantText!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  conversationId?: string;
+}
 
 @ApiTags("history")
 @ApiBearerAuth()
@@ -29,6 +47,20 @@ class HistoryController {
       where: { id, userId: user.id },
       include: { messages: { orderBy: { createdAt: "asc" } } },
     });
+  }
+
+  @Post("note")
+  async note(@CurrentUser() user: AuthUser, @Body() body: NoteDto) {
+    const userText = body.userText.trim();
+    const assistantText = body.assistantText.trim();
+    const requested = body.conversationId && /^[A-Za-z0-9-]{8,80}$/.test(body.conversationId) ? body.conversationId : "";
+    const existing = requested
+      ? await this.prisma.conversation.findFirst({ where: { id: requested, userId: user.id } })
+      : null;
+    const conversation = existing || await this.prisma.conversation.create({ data: { userId: user.id, title: userText.slice(0, 48) || "Conversation" } });
+    await this.prisma.message.create({ data: { role: "user", text: userText, conversationId: conversation.id } });
+    await this.prisma.message.create({ data: { role: "assistant", text: assistantText, conversationId: conversation.id } });
+    return { conversationId: conversation.id };
   }
 
   @Delete()

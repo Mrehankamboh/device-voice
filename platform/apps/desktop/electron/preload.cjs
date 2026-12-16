@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("desktop", {
   close: () => ipcRenderer.send("window:close"),
   turn: (text) => ipcRenderer.invoke("assistant:turn", text),
   history: (query) => ipcRenderer.invoke("assistant:history", query),
+  conversation: (id) => ipcRenderer.invoke("assistant:conversation", id),
   memories: () => ipcRenderer.invoke("assistant:memories"),
   addMemory: (note) => ipcRenderer.invoke("assistant:memory-add", note),
   updateMemory: (id, note) => ipcRenderer.invoke("assistant:memory-update", { id, note }),
