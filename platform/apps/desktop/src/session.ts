@@ -18,7 +18,7 @@ function normalizeHeard(text: string) {
     .replace(/\binsta\s+gram\b/gi, "instagram")
     .replace(/\bcall\s+to\s+/gi, "call ");
   return heard
-    .replace(/^(?:hey|hi|okay|ok)\s+voice(?:\s+assistant)?\b[,.]?\s*/i, "")
+    .replace(/^hey\s+nova\b[,.]?\s*/i, "")
     .replace(/^(open|launch|start)\s+face\b[.?!]*$/i, "open facebook")
     .trim();
 }
@@ -343,7 +343,7 @@ export function usePreviewSession() {
       const heard = await window.desktop.hear(clip.bytes);
       if (controller.signal.aborted) return;
       const command = normalizeHeard(heard.text);
-      if (!command) throw new Error("Say the command after Hey Voice.");
+      if (!command) throw new Error("Say the command after Hey Nova.");
       await ask(command);
     } catch (error) {
       if (controller.signal.aborted) return;

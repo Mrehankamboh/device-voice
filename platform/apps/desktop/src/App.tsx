@@ -67,7 +67,7 @@ export function App() {
               <button className={busy ? "mic stop" : "mic"} type="button" onClick={session.onMic} aria-label={busy ? "Stop" : "Microphone"}>
                 {busy ? <StopMark /> : <MicMark />}
               </button>
-              {session.notice ? <p className={session.state === "error" ? "banner" : "hint"}>{session.notice}</p> : <p className="hint">{window.desktop ? (session.listeningEnabled ? "Say Hey Voice, then speak English and pause. The mic button still works." : "Listening is off.") : "Commands run in the desktop window."}</p>}
+              {session.notice ? <p className={session.state === "error" ? "banner" : "hint"}>{session.notice}</p> : <p className="hint">{window.desktop ? (session.listeningEnabled ? "Say Hey Nova, then speak English and pause. The mic button still works." : "Listening is off.") : "Commands run in the desktop window."}</p>}
               {session.confirm ? (
                 <div className="segment">
                   <button className="seg on" type="button" onClick={() => void session.allowPending()}>Allow</button>

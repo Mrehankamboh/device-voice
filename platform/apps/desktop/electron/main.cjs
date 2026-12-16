@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, protocol, net, session } = require("electron");
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog, protocol, net, session, screen } = require("electron");
 const { pathToFileURL } = require("url");
 const { releaseInfo } = require("./release-info.cjs");
 const { spawn } = require("child_process");
@@ -19,28 +19,35 @@ const icon = nativeImage.createFromDataURL(
 let windowRef = null;
 let tray = null;
 let wakeChild = null;
+let orb = null;
 let wakeHold = false;
 let wakeProblem = "";
 const prefs = { listening: true, startup: false };
 const wakeScript = [
   "$ErrorActionPreference = 'Stop'",
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+  "$OutputEncoding = [Console]::OutputEncoding",
   "Add-Type -AssemblyName System.Speech",
   "$list = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())",
   "$info = $list | Where-Object { $_.Culture.Name -eq 'en-US' } | Select-Object -First 1",
   "if (-not $info) { exit 3 }",
   "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $info",
   "try {",
-  "  $choices = New-Object System.Speech.Recognition.Choices('hey voice', 'ok voice', 'okay voice')",
+  "  try { $engine.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', [int]55) } catch {}",
+  "  $choices = New-Object System.Speech.Recognition.Choices('hey nova')",
   "  $builder = New-Object System.Speech.Recognition.GrammarBuilder",
   "  $builder.Culture = $info.Culture",
   "  [void]$builder.Append($choices)",
   "  $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder)))",
   "  $engine.SetInputToDefaultAudioDevice()",
-  "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(600)",
-  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(30)",
+  "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(2)",
+  "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(400)",
+  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(20)",
   "  while ($true) {",
   "    $heard = $engine.Recognize()",
-  "    if ($heard -and $heard.Confidence -ge 0.6 -and $heard.Text -match '(?i)voice') {",
+  "    $text = ''",
+  "    if ($heard -and $heard.Text) { $text = (($heard.Text.ToLowerInvariant() -replace '[^a-z ]', '') -replace '\\s+', ' ').Trim() }",
+  "    if ($heard -and $heard.Confidence -ge 0.7 -and $text -eq 'hey nova') {",
   "      Write-Output 'wake'",
   "      [Console]::Out.Flush()",
   "      break",
@@ -108,8 +115,8 @@ function wakeStatus() {
     reason: wakeProblem
       ? wakeProblem
       : running
-        ? "Listening for Hey Voice."
-        : "Say Hey Voice, then your command. The mic button still works.",
+        ? "Listening only for Hey Nova."
+        : "Say Hey Nova, then your command. The mic button still works.",
   };
 }
 
@@ -127,6 +134,76 @@ function stopWake() {
   });
 }
 
+function orbPage() {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    html,body{margin:0;background:transparent;overflow:hidden}
+    body{height:100vh;display:grid;place-items:center}
+    .orb{width:210px;height:210px;border-radius:50%;position:relative;
+      background:radial-gradient(circle at 50% 42%, rgba(186,140,255,.28), rgba(18,10,40,.55) 58%, rgba(8,6,20,.2));
+      box-shadow:0 28px 50px rgba(120,70,255,.35), inset 0 0 24px rgba(180,230,255,.18);
+      border:1px solid rgba(210,190,255,.45);overflow:hidden}
+    .orb:before{content:"";position:absolute;inset:8px;border-radius:50%;
+      background:linear-gradient(160deg, rgba(255,255,255,.38), transparent 36%);pointer-events:none}
+    svg{position:absolute;inset:28px 16px 36px;width:calc(100% - 32px);height:120px}
+    .glow{position:absolute;left:50%;bottom:-18px;width:140px;height:28px;transform:translateX(-50%);
+      background:radial-gradient(ellipse, rgba(140,90,255,.7), transparent 70%);filter:blur(2px)}
+  </style></head><body><div class="orb"><svg viewBox="0 0 200 120" fill="none">
+    <path d="M0 70 C 20 20, 40 20, 60 70 S 100 120, 120 70 S 160 20, 200 70" stroke="#7ef0ff" stroke-width="2" opacity=".9"/>
+    <path d="M0 62 C 25 28, 45 100, 75 62 S 120 18, 150 74 S 175 108, 200 60" stroke="#c084fc" stroke-width="2" opacity=".85"/>
+    <path d="M0 78 C 30 110, 55 30, 90 74 S 130 112, 160 58 S 180 40, 200 76" stroke="#67e8f9" stroke-width="1.5" opacity=".7"/>
+  </svg><div class="glow"></div></div>
+  <script>
+    const paths=[...document.querySelectorAll("path")];
+    let tick=0;
+    setInterval(()=>{
+      tick+=1;
+      paths.forEach((path,index)=>{
+        const shift=Math.sin((tick+index*12)/10)*16;
+        path.setAttribute("transform","translate(0 "+shift.toFixed(1)+")");
+      });
+    },50);
+  </script></body></html>`;
+}
+
+function showOrb() {
+  if (orb && !orb.isDestroyed()) {
+    orb.showInactive();
+    return;
+  }
+  const display = screen.getPrimaryDisplay();
+  const area = display.workArea;
+  orb = new BrowserWindow({
+    width: 280,
+    height: 300,
+    x: Math.round(area.x + (area.width - 280) / 2),
+    y: Math.round(area.y + area.height * 0.62),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    show: false,
+    hasShadow: false,
+    fullscreenable: false,
+    backgroundColor: "#00000000",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  const current = orb;
+  current.setAlwaysOnTop(true, "screen-saver");
+  current.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(orbPage()));
+  current.once("ready-to-show", () => {
+    if (orb === current && !current.isDestroyed()) current.showInactive();
+  });
+}
+
+function hideOrb() {
+  const current = orb;
+  orb = null;
+  if (current && !current.isDestroyed()) current.close();
+}
+
 function startWake() {
   if (process.platform !== "win32" || !prefs.listening || wakeHold || wakeChild) return;
   const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", wakeScript], {
@@ -137,12 +214,12 @@ function startWake() {
   let announced = false;
   child.stdout.on("data", (chunk) => {
     if (announced || !prefs.listening) return;
-    if (!String(chunk).toLowerCase().includes("wake")) return;
+    const heard = `${chunk.toString("utf8")}\n${chunk.toString("utf16le")}`.toLowerCase();
+    if (!heard.includes("wake")) return;
     announced = true;
     wakeHold = true;
     wakeProblem = "";
-    windowRef?.show();
-    windowRef?.focus();
+    showOrb();
     windowRef?.webContents.send("assistant:wake");
   });
   child.on("close", (code) => {
@@ -213,6 +290,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
     },
   });
+  windowRef.webContents.setBackgroundThrottling(false);
   windowRef.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   if (useBuiltUi()) void windowRef.loadURL("app://voice/index.html");
   else void windowRef.loadURL("http://127.0.0.1:5173");
@@ -235,7 +313,10 @@ function createTray() {
         click: () => {
           prefs.listening = !prefs.listening;
           savePrefs();
-          if (!prefs.listening) void stopWake();
+          if (!prefs.listening) {
+            hideOrb();
+            void stopWake();
+          }
           else {
             wakeHold = false;
             startWake();
@@ -247,6 +328,7 @@ function createTray() {
         label: "Quit",
         click: () => {
           app.isQuiting = true;
+          hideOrb();
           stopWake();
           app.quit();
         },
@@ -393,8 +475,10 @@ ipcMain.handle("assistant:listening", guard((enabled) => {
   prefs.listening = enabled;
   savePrefs();
   wakeHold = false;
-  if (!enabled) void stopWake();
-  else startWake();
+  if (!enabled) {
+    hideOrb();
+    void stopWake();
+  } else startWake();
   return { listening: prefs.listening };
 }));
 ipcMain.handle("assistant:wake-hold", guard(async () => {
@@ -405,6 +489,7 @@ ipcMain.handle("assistant:wake-hold", guard(async () => {
 ipcMain.handle("assistant:wake-release", guard(() => {
   wakeHold = false;
   wakeProblem = "";
+  hideOrb();
   if (prefs.listening) startWake();
   return wakeStatus();
 }));

@@ -23,7 +23,7 @@ function blocked(text) {
 }
 
 function stripWake(text) {
-  return String(text || "").replace(/^(?:hey|hi|okay|ok)\s+voice(?:\s+assistant)?\b[,.]?\s*/i, "").trim();
+  return String(text || "").replace(/^hey\s+nova\b[,.]?\s*/i, "").trim();
 }
 
 function clean(text) {

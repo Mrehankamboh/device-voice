@@ -342,7 +342,7 @@ function localModelPaths() {
 
 const HEAR_PORT = 8178;
 const HEAR_URL = `http://127.0.0.1:${HEAR_PORT}`;
-const HEAR_PROMPT = "hey voice. ok voice. open whatsapp. open whatsapp chat. call shakaib arsalan on whatsapp. message arham hello on whatsapp. open facebook.";
+const HEAR_PROMPT = "hey nova. open whatsapp. open whatsapp chat. call shakaib arsalan on whatsapp. message arham hello on whatsapp. open facebook.";
 let hearServer = null;
 let hearReady = null;
 let hearAbort = null;
