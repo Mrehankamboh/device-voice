@@ -19,7 +19,35 @@ const icon = nativeImage.createFromDataURL(
 let windowRef = null;
 let tray = null;
 let wakeChild = null;
+let wakeHold = false;
+let wakeProblem = "";
 const prefs = { listening: true, startup: false };
+const wakeScript = [
+  "$ErrorActionPreference = 'Stop'",
+  "Add-Type -AssemblyName System.Speech",
+  "$list = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers())",
+  "$info = $list | Where-Object { $_.Culture.Name -eq 'en-US' } | Select-Object -First 1",
+  "if (-not $info) { exit 3 }",
+  "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $info",
+  "try {",
+  "  $choices = New-Object System.Speech.Recognition.Choices('hey voice', 'ok voice', 'okay voice')",
+  "  $builder = New-Object System.Speech.Recognition.GrammarBuilder",
+  "  $builder.Culture = $info.Culture",
+  "  [void]$builder.Append($choices)",
+  "  $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder)))",
+  "  $engine.SetInputToDefaultAudioDevice()",
+  "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(600)",
+  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(30)",
+  "  while ($true) {",
+  "    $heard = $engine.Recognize()",
+  "    if ($heard -and $heard.Confidence -ge 0.6 -and $heard.Text -match '(?i)voice') {",
+  "      Write-Output 'wake'",
+  "      [Console]::Out.Flush()",
+  "      break",
+  "    }",
+  "  }",
+  "} finally { if ($engine) { $engine.Dispose() } }",
+].join("\n");
 
 function prefsPath() {
   return path.join(app.getPath("userData"), "voice-settings.json");
@@ -73,33 +101,55 @@ function systemInfo() {
 }
 
 function wakeStatus() {
-  const python = process.env.OPENWAKEWORD_PYTHON || "";
-  const script = process.env.OPENWAKEWORD_SCRIPT || "";
-  const available = Boolean(python && script && fs.existsSync(python) && fs.existsSync(script));
+  const running = Boolean(wakeChild);
   return {
-    available,
-    running: Boolean(wakeChild),
-    reason: available ? "Wake word is ready." : "openWakeWord is not installed. The microphone button still works.",
+    available: process.platform === "win32",
+    running,
+    reason: wakeProblem
+      ? wakeProblem
+      : running
+        ? "Listening for Hey Voice."
+        : "Say Hey Voice, then your command. The mic button still works.",
   };
 }
 
 function stopWake() {
-  if (!wakeChild) return;
-  wakeChild.kill();
+  const child = wakeChild;
   wakeChild = null;
+  if (!child) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    if (!child.killed) child.kill();
+  });
 }
 
 function startWake() {
-  stopWake();
-  const status = wakeStatus();
-  if (!prefs.listening || !status.available) return;
-  wakeChild = spawn(process.env.OPENWAKEWORD_PYTHON, [process.env.OPENWAKEWORD_SCRIPT], { shell: false, windowsHide: true });
-  wakeChild.stdout.on("data", (chunk) => {
-    if (!prefs.listening) return;
-    if (String(chunk).toLowerCase().includes("wake")) windowRef?.webContents.send("assistant:wake");
+  if (process.platform !== "win32" || !prefs.listening || wakeHold || wakeChild) return;
+  const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", wakeScript], {
+    shell: false,
+    windowsHide: true,
   });
-  wakeChild.on("close", () => {
-    wakeChild = null;
+  wakeChild = child;
+  let announced = false;
+  child.stdout.on("data", (chunk) => {
+    if (announced || !prefs.listening) return;
+    if (!String(chunk).toLowerCase().includes("wake")) return;
+    announced = true;
+    wakeHold = true;
+    wakeProblem = "";
+    windowRef?.show();
+    windowRef?.focus();
+    windowRef?.webContents.send("assistant:wake");
+  });
+  child.on("close", (code) => {
+    if (wakeChild === child) wakeChild = null;
+    if (code === 3) wakeProblem = "English speech recognition is not installed. The mic button still works.";
+    if (!prefs.listening || wakeHold) return;
+    setTimeout(() => startWake(), code === 0 ? 400 : 5000);
   });
 }
 
@@ -185,8 +235,11 @@ function createTray() {
         click: () => {
           prefs.listening = !prefs.listening;
           savePrefs();
-          if (!prefs.listening) stopWake();
-          else startWake();
+          if (!prefs.listening) void stopWake();
+          else {
+            wakeHold = false;
+            startWake();
+          }
           refresh();
         },
       },
@@ -339,9 +392,21 @@ ipcMain.handle("assistant:listening", guard((enabled) => {
   if (typeof enabled !== "boolean") throw new Error("That setting is not valid.");
   prefs.listening = enabled;
   savePrefs();
-  if (!enabled) stopWake();
+  wakeHold = false;
+  if (!enabled) void stopWake();
   else startWake();
   return { listening: prefs.listening };
+}));
+ipcMain.handle("assistant:wake-hold", guard(async () => {
+  wakeHold = true;
+  await stopWake();
+  return { holding: true };
+}));
+ipcMain.handle("assistant:wake-release", guard(() => {
+  wakeHold = false;
+  wakeProblem = "";
+  if (prefs.listening) startWake();
+  return wakeStatus();
 }));
 ipcMain.handle("assistant:startup", guard((enabled) => {
   if (typeof enabled !== "boolean") throw new Error("That setting is not valid.");

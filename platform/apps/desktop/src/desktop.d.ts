@@ -44,6 +44,8 @@ declare global {
       listen: () => Promise<{ text: string }>;
       hear: (bytes: ArrayBuffer) => Promise<{ text: string }>;
       speak: (text: string) => Promise<{ engine: string; text?: string; audio?: string; detail?: string }>;
+      holdWake: () => Promise<{ holding: boolean }>;
+      releaseWake: () => Promise<DesktopStatus["wake"]>;
       onWake: (listener: () => void) => () => void;
     };
   }

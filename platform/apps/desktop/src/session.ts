@@ -17,15 +17,22 @@ function normalizeHeard(text: string) {
     .replace(/\byou\s+tube\b/gi, "youtube")
     .replace(/\binsta\s+gram\b/gi, "instagram")
     .replace(/\bcall\s+to\s+/gi, "call ");
-  return heard.replace(/^(open|launch|start)\s+face\b[.?!]*$/i, "open facebook");
+  return heard
+    .replace(/^(?:hey|hi|okay|ok)\s+voice(?:\s+assistant)?\b[,.]?\s*/i, "")
+    .replace(/^(open|launch|start)\s+face\b[.?!]*$/i, "open facebook")
+    .trim();
 }
 
 function speakWindows(text: string) {
-  if (!("speechSynthesis" in window)) return;
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = "en-US";
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(utterance);
+  if (!("speechSynthesis" in window)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+    utterance.onend = () => resolve();
+    utterance.onerror = () => resolve();
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  });
 }
 
 function mergeChunks(chunks: Float32Array[]): Float32Array {
@@ -263,7 +270,7 @@ export function usePreviewSession() {
     } catch {
       // Windows speaks when Piper is missing.
     }
-    speakWindows(text);
+    await speakWindows(text);
   }
 
   function stopPlayback() {
@@ -297,6 +304,15 @@ export function usePreviewSession() {
   }
 
   async function onMic() {
+    await window.desktop?.holdWake?.();
+    try {
+      await captureCommand();
+    } finally {
+      await window.desktop?.releaseWake?.();
+    }
+  }
+
+  async function captureCommand() {
     if (!listeningEnabled) {
       setState("error");
       setNotice("Listening is off.");
@@ -326,8 +342,9 @@ export function usePreviewSession() {
       setNotice("Working out the words.");
       const heard = await window.desktop.hear(clip.bytes);
       if (controller.signal.aborted) return;
-      if (!heard.text) throw new Error("That was not clear. Speak a short English sentence, a little slower, then pause.");
-      await ask(normalizeHeard(heard.text));
+      const command = normalizeHeard(heard.text);
+      if (!command) throw new Error("Say the command after Hey Voice.");
+      await ask(command);
     } catch (error) {
       if (controller.signal.aborted) return;
       const blocked = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "NotFoundError");

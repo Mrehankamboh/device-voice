@@ -22,8 +22,12 @@ function blocked(text) {
   return /[|;<>`$]/.test(text) || /[a-z]:\\/i.test(text) || /\.\.[\\/]/.test(text);
 }
 
+function stripWake(text) {
+  return String(text || "").replace(/^(?:hey|hi|okay|ok)\s+voice(?:\s+assistant)?\b[,.]?\s*/i, "").trim();
+}
+
 function clean(text) {
-  return text.trim().toLowerCase().replace(/[.?!]+$/g, "");
+  return stripWake(text).trim().toLowerCase().replace(/[.?!]+$/g, "");
 }
 
 function httpsUrl(raw) {
@@ -691,4 +695,4 @@ function openByName(name, spawnImpl) {
   return `Opened ${target}.`;
 }
 
-module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames, phoneDigits, allowedLink };
+module.exports = { plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, openByName, commandNames, phoneDigits, allowedLink, stripWake };

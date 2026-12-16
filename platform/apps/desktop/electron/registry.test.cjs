@@ -31,6 +31,8 @@ test("shell commands and paths are refused", () => {
 
 test("installed apps open by name and shortcuts stay in the Start menu", async () => {
   const { shortcutAllowed, appIdAllowed } = require("./registry.cjs");
+  assert.equal(plan("hey voice open whatsapp").type, "open-link");
+  assert.equal(plan("okay voice open facebook").type, "open-named");
   assert.equal(plan("open whatsapp").type, "open-link");
   assert.equal(plan("open whatsapp").url, "https://web.whatsapp.com/");
   const calls = [];
