@@ -9,9 +9,12 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.KeyEvent
 import org.json.JSONObject
+import androidx.core.content.FileProvider
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
 
 object PhoneActions {
     private val whatsAppPackages = listOf("com.whatsapp.w4b", "com.whatsapp")
@@ -146,6 +149,24 @@ object PhoneActions {
         val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         repeat(5) {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    fun saveNote(context: Context, detail: String): Boolean {
+        val dir = context.getExternalFilesDir(null) ?: return false
+        val file = File(dir, "notes.csv")
+        if (!file.exists()) file.writeText("time,detail\n")
+        val safe = detail.replace("\"", " ").replace("\n", " ").take(180)
+        file.appendText("\"${Instant.now()}\",\"$safe\"\n")
+        val uri = FileProvider.getUriForFile(context, "com.devicevoice.client.files", file)
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "text/csv")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(view)
+            true
+        } catch (_: ActivityNotFoundException) {
+            true
         }
     }
 

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.DeviceVoice" parent="Theme.AppCompat.DayNight.NoActionBar" />
+    <style name="Theme.DeviceVoice" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#10120f</item>
+        <item name="android:navigationBarColor">#10120f</item>
+        <item name="android:windowBackground">#10120f</item>
+    </style>
 </resources>

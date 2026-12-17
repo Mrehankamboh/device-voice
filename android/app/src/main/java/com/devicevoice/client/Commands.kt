@@ -16,6 +16,7 @@ sealed class Command {
     data object Weather : Command()
     data class Fact(val query: String) : Command()
     data class Play(val query: String) : Command()
+    data class Excel(val detail: String) : Command()
     data object Next : Command()
 }
 
@@ -26,7 +27,10 @@ object Commands {
         Regex("(?i)\\bgmail\\b") to ("https://mail.google.com" to "Gmail"),
         Regex("(?i)\\bwhatsapp\\b") to ("whatsapp://open" to "WhatsApp"),
         Regex("(?i)\\bspotify\\b") to ("https://open.spotify.com" to "Spotify"),
-        Regex("(?i)\\bgoogle\\b|گوگل") to ("https://www.google.com" to "Google")
+        Regex("(?i)\\bgoogle\\b|گوگل") to ("https://www.google.com" to "Google"),
+        Regex("(?i)\\bfacebook\\b") to ("https://www.facebook.com" to "Facebook"),
+        Regex("(?i)\\binstagram\\b") to ("https://www.instagram.com" to "Instagram"),
+        Regex("(?i)\\bgithub\\b") to ("https://github.com" to "GitHub")
     )
     private val apps = listOf(
         Regex("(?i)\\b(notepad|note pad)\\b|نوٹ\\s*پیڈ") to "Notepad",
@@ -39,7 +43,7 @@ object Commands {
 
     fun parse(text: String): Command {
         val raw = Heard.clean(text)
-        if (raw.isBlank()) return Command.Say("Say a command.")
+        if (raw.isBlank()) return Command.Say("I'm listening.")
         val watch = Regex("youtube\\.com/watch\\?v=([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE).find(raw)
         if (watch != null) return Command.Play("__id__${watch.groupValues[1]}")
         if (Regex("(?i)\\b(time|waqt|baje)\\b|kitne baje|وقت|بجے").containsMatchIn(raw)) {
@@ -50,6 +54,8 @@ object Commands {
             val day = DateFormat.getDateInstance(DateFormat.FULL).format(Date())
             return Command.Say("Today is $day.")
         }
+        val excel = Regex("(?i)^(?:add|put|save|write)\\s+(.+?)\\s+(?:in|into|to)\\s+excel$").find(raw)
+        if (excel != null) return Command.Excel(excel.groupValues[1].trim().take(180))
         if (Regex("(?i)\\b(who are you|tum kaun|aap kaun)\\b|تم کون|آپ کون").containsMatchIn(raw)) {
             return Command.Say("I'm your voice assistant on this phone. I can open apps, play a YouTube song, call a contact, open a WhatsApp chat, tell the weather, and answer a short fact.")
         }
@@ -63,6 +69,7 @@ object Commands {
             callName(raw)?.let { return Command.Call(it) }
         }
         matchSite(raw)?.let { return it }
+        matchWebsite(raw)?.let { return it }
         val search = Regex("(?i)^(?:google|search)\\s+(.+)$").find(raw)
         if (search != null) {
             val query = search.groupValues[1].replace(Regex("[?.!]"), "").trim().take(160)
@@ -176,6 +183,12 @@ object Commands {
         val clean = who.replace(Regex("(?i)\\b(please|ko)\\b"), " ").replace(Regex("\\s+"), " ").trim()
         if (clean.isEmpty()) return null
         return clean.take(80)
+    }
+
+    private fun matchWebsite(raw: String): Command.OpenUrl? {
+        val named = openPhrase(raw)?.removePrefix("website ")?.trim().orEmpty()
+        if (!Regex("(?i)^[a-z0-9.-]+\\.[a-z]{2,}$").matches(named)) return null
+        return Command.OpenUrl("https://$named", named)
     }
 
     private fun matchSite(raw: String): Command.OpenUrl? {

@@ -1,8 +1,13 @@
 package com.devicevoice.client
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -13,21 +18,18 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
-import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var recognizer: SpeechRecognizer? = null
     private var speaker: TextToSpeech? = null
+    private var askedRuntime = false
+    private var askedOverlay = false
+    private var askedBattery = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         speaker = TextToSpeech(this, this)
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS), 1)
-        }
         val message = findViewById<EditText>(R.id.message)
         val reply = findViewById<TextView>(R.id.reply)
         findViewById<Button>(R.id.send).setOnClickListener {
@@ -41,6 +43,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        ensureWake()
+    }
+
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) speaker?.language = Locale.US
     }
@@ -51,101 +58,51 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        ensureWake()
+    }
+
+    private fun ensureWake() {
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.RECORD_AUDIO
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.READ_CONTACTS
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        val reply = findViewById<TextView>(R.id.reply)
+        if (needed.isNotEmpty()) {
+            reply.text = "Allow the microphone and notifications. Then Hey Nova works after you leave this screen."
+            if (!askedRuntime) {
+                askedRuntime = true
+                requestPermissions(needed.toTypedArray(), 1)
+            }
+            return
+        }
+        startForegroundService(Intent(this, WakeService::class.java))
+        if (!Settings.canDrawOverlays(this) && !askedOverlay) {
+            askedOverlay = true
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        if (!power.isIgnoringBatteryOptimizations(packageName) && !askedBattery) {
+            askedBattery = true
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun runCommand(text: String, reply: TextView) {
-        val command = Commands.parse(text)
-        if (command is Command.Chat || command is Command.Call || command is Command.WhatsAppMessage) {
-            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 1)
+        reply.text = "Working."
+        Assistant.run(this, text) { spoken ->
+            runOnUiThread {
+                reply.text = spoken
+                speaker?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "voice")
             }
         }
-        if (command is Command.Play) {
-            reply.text = "Working."
-            thread {
-                val url = try {
-                    PhoneActions.youtubeWatch(command.query)
-                } catch (_: Exception) {
-                    null
-                }
-                val spoken = when {
-                    url == null -> "I couldn't do that."
-                    command.query == "popular songs" || command.query.startsWith("__id__") -> "Playing a song on YouTube."
-                    else -> "Playing ${command.query} on YouTube."
-                }
-                runOnUiThread {
-                    if (url != null && !PhoneActions.openUrl(this, url)) show(reply, "I couldn't open YouTube.")
-                    else show(reply, spoken)
-                }
-            }
-            return
-        }
-        if (command is Command.Weather || command is Command.Fact) {
-            reply.text = "Working."
-            thread {
-                val spoken = try {
-                    online(command)
-                } catch (_: Exception) {
-                    "I couldn't do that."
-                }
-                runOnUiThread { show(reply, spoken) }
-            }
-            return
-        }
-        show(reply, local(command))
-    }
-
-    private fun show(reply: TextView, spoken: String) {
-        reply.text = spoken
-        speaker?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "voice")
-    }
-
-    private fun local(command: Command): String {
-        return when (command) {
-            is Command.Say -> command.text
-            Command.OpenWhatsApp -> if (PhoneActions.openWhatsApp(this)) "Opened WhatsApp." else "WhatsApp is not installed."
-            is Command.Chat -> openChat(command.who)
-            is Command.Call -> placeCall(command.who)
-            is Command.WhatsAppMessage -> sendWhatsApp(command.who, command.message)
-            is Command.OpenUrl -> if (PhoneActions.openUrl(this, command.url)) "Opened ${command.label}." else "I couldn't open ${command.label}."
-            is Command.OpenApp -> if (PhoneActions.openNamedApp(this, command.name)) "Opened ${command.name}." else "I couldn't find ${command.name}."
-            is Command.Volume -> {
-                PhoneActions.volume(this, command.up)
-                if (command.up) "Volume up." else "Volume down."
-            }
-            Command.Next -> {
-                PhoneActions.nextTrack(this)
-                "Next song."
-            }
-            Command.Weather, is Command.Fact, is Command.Play -> "Working."
-        }
-    }
-
-    private fun online(command: Command): String {
-        return when (command) {
-            Command.Weather -> PhoneActions.weather()
-            is Command.Fact -> PhoneActions.fact(command.query)
-            else -> "I couldn't do that."
-        }
-    }
-
-    private fun sendWhatsApp(who: String, message: String): String {
-        val direct = PhoneActions.normalizePhone(who)
-        val number = direct ?: PhoneActions.findContactNumber(this, who)
-        if (number == null) return "I could not find $who in your contacts."
-        return if (PhoneActions.openWhatsAppText(this, number, message)) "Opened WhatsApp for $who." else "WhatsApp is not installed."
-    }
-
-    private fun openChat(who: String): String {
-        val direct = PhoneActions.normalizePhone(who)
-        val number = direct ?: PhoneActions.findContactNumber(this, who)
-        if (number == null) return "I could not find $who in your contacts."
-        return if (PhoneActions.openWhatsAppChat(this, number)) "Opened the $who chat in WhatsApp." else "WhatsApp is not installed."
-    }
-
-    private fun placeCall(who: String): String {
-        val direct = PhoneActions.normalizePhone(who)
-        val number = direct ?: PhoneActions.findContactNumber(this, who)
-        if (number == null) return "I could not find a number for $who."
-        return if (PhoneActions.dial(this, number)) "Opening the dialer for $number." else "I could not open the phone dialer."
     }
 
     private fun startTalk(reply: TextView) {
@@ -158,15 +115,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             reply.text = "Voice recognition is not available. Type instead."
             return
         }
+        startService(Intent(this, WakeService::class.java).setAction(WakeService.ACTION_PAUSE))
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(bundle: Bundle?) {
                     val spoken = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                     if (spoken.isNotBlank()) runCommand(spoken, reply)
+                    resumeWake()
                 }
                 override fun onError(error: Int) {
                     reply.text = "I did not hear that. Hold to talk again, or type."
+                    resumeWake()
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -176,12 +136,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
-            val listen = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ur-PK")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             }
             speech.startListening(listen)
         }
+    }
+
+    private fun resumeWake() {
+        startService(Intent(this, WakeService::class.java).setAction(WakeService.ACTION_RESUME))
     }
 }
