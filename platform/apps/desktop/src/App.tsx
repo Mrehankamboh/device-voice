@@ -6,6 +6,94 @@ import { usePreviewSession } from "./session";
 
 const screens: Screen[] = ["assistant", "history", "settings", "profile"];
 
+function OrbitOrb() {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const size = 148;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const paths = [
+      { rx: 0.55, ry: 0.18, tilt: 0.1, c: "80,235,255" },
+      { rx: 0.38, ry: 0.42, tilt: -0.22, c: "190,140,255" },
+      { rx: 0.22, ry: 0.5, tilt: 0.05, c: "140,210,255" },
+    ];
+    let raf = 0;
+    const draw = (now: number) => {
+      const t = now / 1000;
+      const cx = size / 2;
+      const cy = size / 2;
+      const r = size * 0.42;
+      ctx.clearRect(0, 0, size, size);
+      const floor = ctx.createRadialGradient(cx, cy + r * 1.05, r * 0.05, cx, cy + r * 1.3, r * 1.15);
+      floor.addColorStop(0, "rgba(155,95,255,0.34)");
+      floor.addColorStop(1, "rgba(155,95,255,0)");
+      ctx.fillStyle = floor;
+      ctx.fillRect(0, cy, size, size - cy);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.clip();
+      const glass = ctx.createRadialGradient(cx - r * 0.32, cy - r * 0.42, r * 0.04, cx, cy, r);
+      glass.addColorStop(0, "rgba(255,255,255,0.12)");
+      glass.addColorStop(0.5, "rgba(18,10,40,0.2)");
+      glass.addColorStop(1, "rgba(130,80,200,0.28)");
+      ctx.fillStyle = glass;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      paths.forEach((path) => {
+        ctx.beginPath();
+        for (let i = 0; i <= 80; i += 1) {
+          const a = (i / 80) * Math.PI * 2;
+          const x = cx + Math.cos(a) * r * path.rx;
+          const y = cy + Math.sin(a) * r * path.ry + Math.cos(a) * r * path.tilt;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = `rgba(${path.c},0.7)`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      });
+      const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.16);
+      core.addColorStop(0, "rgba(235,250,255,0.95)");
+      core.addColorStop(1, "rgba(160,220,255,0)");
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+      for (let n = 0; n < 9; n += 1) {
+        const path = paths[n % 3];
+        const a = t * 0.9 + n * 0.7;
+        const x = cx + Math.cos(a) * r * path.rx;
+        const y = cy + Math.sin(a) * r * path.ry + Math.cos(a) * r * path.tilt;
+        ctx.fillStyle = `rgba(${path.c},0.95)`;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(220,210,255,0.85)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.08, cy - r * 0.12, r * 0.72, Math.PI * 1.18, Math.PI * 1.5);
+      ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return <canvas ref={ref} className="orb-canvas" aria-hidden="true" />;
+}
+
 export function App() {
   const session = usePreviewSession();
   const threadRef = useRef<HTMLDivElement>(null);
@@ -56,10 +144,7 @@ export function App() {
         {session.screen === "assistant" && (
           <div className="stage">
             <div className="hero">
-              <div className={`orb state-${session.state}`} aria-hidden="true">
-                <span className="ring" />
-                <span className="core" />
-              </div>
+              <OrbitOrb />
               <div className={`wave state-${session.state}`} aria-hidden="true">
                 {Array.from({ length: 12 }, (_, index) => <i key={index} />)}
               </div>

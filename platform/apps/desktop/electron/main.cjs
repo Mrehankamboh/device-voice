@@ -150,70 +150,40 @@ function orbPage() {
     const dpr=Math.min(window.devicePixelRatio||1,2);
     function fit(){canvas.width=Math.round(innerWidth*dpr);canvas.height=Math.round(innerHeight*dpr);ctx.setTransform(dpr,0,0,dpr,0,0)}
     fit();
-    function cloth(x,z,t){
-      const left=Math.exp(-Math.pow((x+0.36)/(0.26+z*0.14),2));
-      const right=Math.exp(-Math.pow((x-0.2)/(0.3+z*0.16),2));
-      const above=z<0.58?Math.pow((0.58-z)/0.58,0.55):0;
-      const below=z>0.58?(z-0.58)/0.42:0;
-      const sail=(left*1.42+right*1.12)*above*(1+Math.sin(t*0.4)*0.02);
-      const dip=Math.exp(-Math.pow((x+0.58)/0.18,2))*0.32*below+Math.exp(-Math.pow((x-0.62)/0.16,2))*0.18*below;
-      const wave=Math.sin(x*2.15+0.25)*0.08+Math.sin(x*5.4+t*0.28)*0.03;
-      return sail-dip+wave;
-    }
-    function pt(cx,cy,r,x,z,t){
-      return {x:cx+x*r*0.86,y:cy+r*0.04-cloth(x,z,t)*r*0.58};
-    }
-    function ink(cx,r,a){
-      const g=ctx.createLinearGradient(cx-r,0,cx+r,0);
-      g.addColorStop(0,"rgba(186,230,255,"+(a*0.2)+")");
-      g.addColorStop(0.14,"rgba(90,210,255,"+a+")");
-      g.addColorStop(0.34,"rgba(40,255,255,"+Math.min(1,a*1.45)+")");
-      g.addColorStop(0.5,"rgba(255,255,255,"+Math.min(1,a+0.75)+")");
-      g.addColorStop(0.66,"rgba(190,130,255,"+a+")");
-      g.addColorStop(0.82,"rgba(120,200,255,"+(a*0.85)+")");
-      g.addColorStop(1,"rgba(220,245,255,"+(a*0.22)+")");
-      return g;
-    }
-    function mesh(cx,cy,r,t){
-      const rows=46,cols=26,steps=78;
-      ctx.save();
-      ctx.shadowColor="rgba(120,220,255,0.4)";ctx.shadowBlur=3;
-      for(let j=0;j<=rows;j++){
-        const z=j/rows;
-        const a=0.12+Math.sin(Math.min(1,z*1.15)*Math.PI)*0.62;
+    function orbit(cx,cy,r,t){
+      const paths=[
+        {rx:0.55,ry:0.18,tilt:0.1,c:"80,235,255"},
+        {rx:0.38,ry:0.42,tilt:-0.22,c:"190,140,255"},
+        {rx:0.22,ry:0.5,tilt:0.05,c:"140,210,255"}
+      ];
+      const spin=t*0.9;
+      paths.forEach(function(path){
         ctx.beginPath();
-        for(let i=0;i<=steps;i++){
-          const p=pt(cx,cy,r,i/steps*2-1,z,t);
-          if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
+        for(let i=0;i<=80;i++){
+          const a=i/80*Math.PI*2;
+          const x=cx+Math.cos(a)*r*path.rx;
+          const y=cy+Math.sin(a)*r*path.ry+Math.cos(a)*r*path.tilt;
+          if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
         }
-        ctx.strokeStyle=ink(cx,r,a);ctx.lineWidth=0.7;ctx.stroke();
-      }
-      ctx.shadowBlur=0;
-      for(let i=0;i<=cols;i++){
-        const x=i/cols*2-1;
-        const on=Math.exp(-Math.pow((x+0.34)/0.38,2))+Math.exp(-Math.pow((x-0.22)/0.4,2));
-        ctx.beginPath();
-        for(let j=0;j<=rows;j++){
-          const p=pt(cx,cy,r,x,j/rows,t);
-          if(j===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
-        }
-        ctx.strokeStyle="rgba(186,160,255,"+(0.04+on*0.3)+")";
-        ctx.lineWidth=0.5;ctx.stroke();
-      }
-      ctx.restore();
-      ctx.save();
-      ctx.shadowColor="rgba(80,255,255,1)";ctx.shadowBlur=Math.max(6,r*0.12);
-      [0.52,0.58,0.64].forEach(function(z,index){
-        ctx.beginPath();
-        for(let i=0;i<=steps;i++){
-          const p=pt(cx,cy,r,i/steps*2-1,z,t);
-          if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
-        }
-        ctx.strokeStyle=index===1?"rgba(245,255,255,0.98)":"rgba(120,255,255,0.75)";
-        ctx.lineWidth=index===1?Math.max(1.3,r*0.02):Math.max(0.8,r*0.012);
+        ctx.closePath();
+        ctx.strokeStyle="rgba("+path.c+",0.55)";
+        ctx.lineWidth=Math.max(0.8,r*0.012);
         ctx.stroke();
       });
-      ctx.restore();
+      const core=ctx.createRadialGradient(cx,cy,0,cx,cy,r*0.16);
+      core.addColorStop(0,"rgba(235,250,255,0.95)");
+      core.addColorStop(0.45,"rgba(160,220,255,0.45)");
+      core.addColorStop(1,"rgba(160,220,255,0)");
+      ctx.fillStyle=core;
+      ctx.beginPath();ctx.arc(cx,cy,r*0.16,0,Math.PI*2);ctx.fill();
+      for(let n=0;n<9;n++){
+        const path=paths[n%3];
+        const a=spin+n*0.7;
+        const x=cx+Math.cos(a)*r*path.rx;
+        const y=cy+Math.sin(a)*r*path.ry+Math.cos(a)*r*path.tilt;
+        ctx.fillStyle="rgba("+path.c+",0.95)";
+        ctx.beginPath();ctx.arc(x,y,Math.max(1.3,r*0.018),0,Math.PI*2);ctx.fill();
+      }
     }
     function frame(now){
       const t=now/1000,w=innerWidth,h=innerHeight;
@@ -232,13 +202,7 @@ function orbPage() {
       glass.addColorStop(0.48,"rgba(6,4,16,0.02)");
       glass.addColorStop(1,"rgba(130,80,200,0.22)");
       ctx.fillStyle=glass;ctx.fillRect(cx-r,cy-r,r*2,r*2);
-      mesh(cx,cy,r,t);
-      for(let n=0;n<36;n++){
-        const px=cx+Math.sin(n*12.3)*r*0.42;
-        const py=cy+r*0.18+Math.abs(Math.sin(n*4.1))*r*0.28;
-        ctx.fillStyle="rgba(186,140,255,"+(0.2+0.5*Math.abs(Math.sin(t*1.6+n)))+")";
-        ctx.beginPath();ctx.arc(px,py,0.9,0,Math.PI*2);ctx.fill();
-      }
+      orbit(cx,cy,r,t);
       ctx.restore();
       ctx.beginPath();ctx.arc(cx,cy,r-1,0,Math.PI*2);
       const rim=ctx.createLinearGradient(cx-r,cy-r,cx+r,cy+r);
