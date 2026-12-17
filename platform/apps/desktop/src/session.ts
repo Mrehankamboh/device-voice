@@ -135,7 +135,7 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
   }
   if (context.state === "suspended") await context.resume();
   const source = context.createMediaStreamSource(stream);
-  const processor = context.createScriptProcessor(4096, 1, 1);
+  const processor = context.createScriptProcessor(2048, 1, 1);
   const mute = context.createGain();
   mute.gain.value = 0;
   const chunks: Float32Array[] = [];
@@ -166,7 +166,7 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
       } else if (heard) {
         silenceMs += frameMs;
       }
-      if ((heard && silenceMs > 800) || elapsedMs > 12000 || (!heard && elapsedMs > 4000)) finish();
+      if ((heard && silenceMs > 420) || elapsedMs > 8000 || (!heard && elapsedMs > 2500)) finish();
     };
   });
   source.connect(processor);

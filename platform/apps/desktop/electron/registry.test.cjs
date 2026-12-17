@@ -35,6 +35,8 @@ test("installed apps open by name and shortcuts stay in the Start menu", async (
   assert.equal(plan("hey nova open facebook").type, "open-named");
   assert.equal(plan("open whatsapp").type, "open-link");
   assert.equal(plan("open whatsapp").url, "https://web.whatsapp.com/");
+  assert.equal(plan("add milk and eggs in excel").type, "excel-add");
+  assert.equal(plan("open website bbc.com").type, "open-url");
   const calls = [];
   const opened = await run("open whatsapp", {
     contacts: [],

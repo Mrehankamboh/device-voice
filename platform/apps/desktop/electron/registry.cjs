@@ -185,6 +185,22 @@ function reachPerson(who, contacts, phoneCalls, whatsapp) {
   return { type: "open-link", url: `tel:+${person.phone}`, say: `Calling ${person.label}.` };
 }
 
+function appendExcel(detail) {
+  const root = process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "Documents", "Voice") : "";
+  if (!root) return null;
+  const safe = String(detail || "").replace(/[\r\n"]/g, " ").trim().slice(0, 180);
+  if (!safe) return null;
+  fs.mkdirSync(root, { recursive: true });
+  const file = path.join(root, "notes.csv");
+  if (!fs.existsSync(file)) fs.writeFileSync(file, "time,detail\n");
+  fs.appendFileSync(file, `"${new Date().toISOString()}","${safe}"\n`);
+  const copies = [
+    "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+    "C:\\Program Files (x86)\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+  ];
+  return { file, excel: copies.find((item) => fs.existsSync(item)) || "" };
+}
+
 function plan(text, now = new Date(), options = {}) {
   const phrase = clean(text).replace(/\b(daiel|dail)\b/g, "dial");
   if (!phrase || phrase.length > 400 || blocked(text)) {
@@ -229,15 +245,18 @@ function plan(text, now = new Date(), options = {}) {
   if (call) return reachPerson(call[1], contacts, phoneCalls, false);
   const spoken = looseCall(phrase, contacts, phoneCalls);
   if (spoken) return spoken;
+  const excelAdd = phrase.match(/^(?:add|put|save|write)\s+(.+?)\s+(?:in|into|to)\s+excel$/);
+  if (excelAdd && excelAdd[1] && excelAdd[1].length <= 180) return { type: "excel-add", detail: excelAdd[1] };
   const open = phrase.match(/^(?:open|launch|start)\s+(.+)$/);
   if (open) {
-    const name = open[1];
+    const name = open[1].replace(/^website\s+/, "");
     if (APPS[name]) {
       const app = APPS[name];
       return { type: "open-app", label: app.label, file: app.file, args: app.args, sensitive: Boolean(app.sensitive) };
     }
     if (SITES[name]) return { type: "open-url", label: name, url: SITES[name], sensitive: false };
-    const url = httpsUrl(name.startsWith("http") ? name : "");
+    const domain = /^(?:https:\/\/)?[a-z0-9.-]+\.[a-z]{2,}(?:\/[a-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*)?$/.test(name) ? name : "";
+    const url = httpsUrl(name.startsWith("http") ? name : domain ? `https://${domain}` : "");
     if (url) {
       return { type: "open-url", label: url.hostname, url: url.toString(), sensitive: !OPEN_SITES.has(url.hostname) };
     }
@@ -292,6 +311,13 @@ function run(text, deps, now) {
   if (action.type === "open-url") {
     deps.spawn("C:\\Windows\\explorer.exe", [action.url]);
     return Promise.resolve({ say: `Opened ${action.label}.`, source: "command" });
+  }
+  if (action.type === "excel-add") {
+    const saved = appendExcel(action.detail);
+    if (!saved) return Promise.resolve({ say: "That note could not be saved.", source: "command" });
+    if (saved.excel) deps.spawn(saved.excel, [saved.file]);
+    else deps.spawn("C:\\Windows\\explorer.exe", [saved.file]);
+    return Promise.resolve({ say: "Added that to Excel.", source: "command" });
   }
   if (action.type === "open-link") {
     if (!allowedLink(action.url)) return Promise.resolve({ say: "That action is not allowed.", source: "command" });

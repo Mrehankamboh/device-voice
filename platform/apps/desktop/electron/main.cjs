@@ -33,22 +33,24 @@ const wakeScript = [
   "if (-not $info) { exit 3 }",
   "$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine $info",
   "try {",
-  "  try { $engine.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', [int]55) } catch {}",
-  "  $choices = New-Object System.Speech.Recognition.Choices('hey nova')",
-  "  $builder = New-Object System.Speech.Recognition.GrammarBuilder",
-  "  $builder.Culture = $info.Culture",
-  "  [void]$builder.Append($choices)",
-  "  $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder)))",
+  "  try { $engine.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', [int]20) } catch {}",
+  "  $wakeBuilder = New-Object System.Speech.Recognition.GrammarBuilder",
+  "  $wakeBuilder.Culture = $info.Culture",
+  "  [void]$wakeBuilder.Append((New-Object System.Speech.Recognition.Choices('hey nova')))",
+  "  $wakeGrammar = New-Object System.Speech.Recognition.Grammar($wakeBuilder)",
+  "  $wakeGrammar.Name = 'wake'",
+  "  $engine.LoadGrammar($wakeGrammar)",
   "  $engine.SetInputToDefaultAudioDevice()",
   "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(2)",
-  "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(400)",
-  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(20)",
+  "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)",
+  "  $engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(600)",
+  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(25)",
   "  while ($true) {",
   "    $heard = $engine.Recognize()",
   "    $text = ''",
   "    if ($heard -and $heard.Text) { $text = (($heard.Text.ToLowerInvariant() -replace '[^a-z ]', '') -replace '\\s+', ' ').Trim() }",
-  "    if ($heard -and $heard.Confidence -ge 0.7 -and $text -eq 'hey nova') {",
-  "      Write-Output 'wake'",
+  "    if ($heard -and $text -eq 'hey nova' -and $heard.Confidence -ge 0.4) {",
+  "      Write-Output 'NOVA_WAKE_ONLY'",
   "      [Console]::Out.Flush()",
   "      break",
   "    }",
@@ -98,7 +100,11 @@ function serveBuiltUi() {
 function launch(file, args) {
   const knownApp = Object.values(APPS).some((item) => item.file === file && JSON.stringify(item.args) === JSON.stringify(args));
   const knownUrl = file === "C:\\Windows\\explorer.exe" && args.length === 1 && (args[0] === "ms-settings:" || args[0].startsWith("https://"));
-  if (!knownApp && !knownUrl) throw new Error("That launch is not allowlisted.");
+  const notes = process.env.USERPROFILE ? path.resolve(process.env.USERPROFILE, "Documents", "Voice", "notes.csv") : "";
+  const noteFile = notes && args.length === 1 && path.resolve(args[0]) === notes;
+  const excel = noteFile && file.toLowerCase().endsWith("\\excel.exe") && (file.toLowerCase().startsWith("c:\\program files\\") || file.toLowerCase().startsWith("c:\\program files (x86)\\"));
+  const openNote = noteFile && file.toLowerCase() === "c:\\windows\\explorer.exe";
+  if (!knownApp && !knownUrl && !excel && !openNote) throw new Error("That launch is not allowlisted.");
   return spawn(file, args, { shell: false, windowsHide: false });
 }
 
@@ -125,7 +131,7 @@ function stopWake() {
   wakeChild = null;
   if (!child) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, 1500);
+    const timer = setTimeout(resolve, 400);
     child.once("close", () => {
       clearTimeout(timer);
       resolve();
@@ -136,32 +142,117 @@ function stopWake() {
 
 function orbPage() {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-    html,body{margin:0;background:transparent;overflow:hidden}
-    body{height:100vh;display:grid;place-items:center}
-    .orb{width:210px;height:210px;border-radius:50%;position:relative;
-      background:radial-gradient(circle at 50% 42%, rgba(186,140,255,.28), rgba(18,10,40,.55) 58%, rgba(8,6,20,.2));
-      box-shadow:0 28px 50px rgba(120,70,255,.35), inset 0 0 24px rgba(180,230,255,.18);
-      border:1px solid rgba(210,190,255,.45);overflow:hidden}
-    .orb:before{content:"";position:absolute;inset:8px;border-radius:50%;
-      background:linear-gradient(160deg, rgba(255,255,255,.38), transparent 36%);pointer-events:none}
-    svg{position:absolute;inset:28px 16px 36px;width:calc(100% - 32px);height:120px}
-    .glow{position:absolute;left:50%;bottom:-18px;width:140px;height:28px;transform:translateX(-50%);
-      background:radial-gradient(ellipse, rgba(140,90,255,.7), transparent 70%);filter:blur(2px)}
-  </style></head><body><div class="orb"><svg viewBox="0 0 200 120" fill="none">
-    <path d="M0 70 C 20 20, 40 20, 60 70 S 100 120, 120 70 S 160 20, 200 70" stroke="#7ef0ff" stroke-width="2" opacity=".9"/>
-    <path d="M0 62 C 25 28, 45 100, 75 62 S 120 18, 150 74 S 175 108, 200 60" stroke="#c084fc" stroke-width="2" opacity=".85"/>
-    <path d="M0 78 C 30 110, 55 30, 90 74 S 130 112, 160 58 S 180 40, 200 76" stroke="#67e8f9" stroke-width="1.5" opacity=".7"/>
-  </svg><div class="glow"></div></div>
-  <script>
-    const paths=[...document.querySelectorAll("path")];
-    let tick=0;
-    setInterval(()=>{
-      tick+=1;
-      paths.forEach((path,index)=>{
-        const shift=Math.sin((tick+index*12)/10)*16;
-        path.setAttribute("transform","translate(0 "+shift.toFixed(1)+")");
+    html,body{margin:0;background:transparent;overflow:hidden;height:100%}
+    canvas{display:block;width:100%;height:100%}
+  </style></head><body><canvas id="c"></canvas><script>
+    const canvas=document.getElementById("c");
+    const ctx=canvas.getContext("2d");
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    function fit(){canvas.width=Math.round(innerWidth*dpr);canvas.height=Math.round(innerHeight*dpr);ctx.setTransform(dpr,0,0,dpr,0,0)}
+    fit();
+    function cloth(x,z,t){
+      const left=Math.exp(-Math.pow((x+0.36)/(0.26+z*0.14),2));
+      const right=Math.exp(-Math.pow((x-0.2)/(0.3+z*0.16),2));
+      const above=z<0.58?Math.pow((0.58-z)/0.58,0.55):0;
+      const below=z>0.58?(z-0.58)/0.42:0;
+      const sail=(left*1.42+right*1.12)*above*(1+Math.sin(t*0.4)*0.02);
+      const dip=Math.exp(-Math.pow((x+0.58)/0.18,2))*0.32*below+Math.exp(-Math.pow((x-0.62)/0.16,2))*0.18*below;
+      const wave=Math.sin(x*2.15+0.25)*0.08+Math.sin(x*5.4+t*0.28)*0.03;
+      return sail-dip+wave;
+    }
+    function pt(cx,cy,r,x,z,t){
+      return {x:cx+x*r*0.86,y:cy+r*0.04-cloth(x,z,t)*r*0.58};
+    }
+    function ink(cx,r,a){
+      const g=ctx.createLinearGradient(cx-r,0,cx+r,0);
+      g.addColorStop(0,"rgba(186,230,255,"+(a*0.2)+")");
+      g.addColorStop(0.14,"rgba(90,210,255,"+a+")");
+      g.addColorStop(0.34,"rgba(40,255,255,"+Math.min(1,a*1.45)+")");
+      g.addColorStop(0.5,"rgba(255,255,255,"+Math.min(1,a+0.75)+")");
+      g.addColorStop(0.66,"rgba(190,130,255,"+a+")");
+      g.addColorStop(0.82,"rgba(120,200,255,"+(a*0.85)+")");
+      g.addColorStop(1,"rgba(220,245,255,"+(a*0.22)+")");
+      return g;
+    }
+    function mesh(cx,cy,r,t){
+      const rows=46,cols=26,steps=78;
+      ctx.save();
+      ctx.shadowColor="rgba(120,220,255,0.4)";ctx.shadowBlur=3;
+      for(let j=0;j<=rows;j++){
+        const z=j/rows;
+        const a=0.12+Math.sin(Math.min(1,z*1.15)*Math.PI)*0.62;
+        ctx.beginPath();
+        for(let i=0;i<=steps;i++){
+          const p=pt(cx,cy,r,i/steps*2-1,z,t);
+          if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
+        }
+        ctx.strokeStyle=ink(cx,r,a);ctx.lineWidth=0.7;ctx.stroke();
+      }
+      ctx.shadowBlur=0;
+      for(let i=0;i<=cols;i++){
+        const x=i/cols*2-1;
+        const on=Math.exp(-Math.pow((x+0.34)/0.38,2))+Math.exp(-Math.pow((x-0.22)/0.4,2));
+        ctx.beginPath();
+        for(let j=0;j<=rows;j++){
+          const p=pt(cx,cy,r,x,j/rows,t);
+          if(j===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
+        }
+        ctx.strokeStyle="rgba(186,160,255,"+(0.04+on*0.3)+")";
+        ctx.lineWidth=0.5;ctx.stroke();
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.shadowColor="rgba(80,255,255,1)";ctx.shadowBlur=Math.max(6,r*0.12);
+      [0.52,0.58,0.64].forEach(function(z,index){
+        ctx.beginPath();
+        for(let i=0;i<=steps;i++){
+          const p=pt(cx,cy,r,i/steps*2-1,z,t);
+          if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
+        }
+        ctx.strokeStyle=index===1?"rgba(245,255,255,0.98)":"rgba(120,255,255,0.75)";
+        ctx.lineWidth=index===1?Math.max(1.3,r*0.02):Math.max(0.8,r*0.012);
+        ctx.stroke();
       });
-    },50);
+      ctx.restore();
+    }
+    function frame(now){
+      const t=now/1000,w=innerWidth,h=innerHeight;
+      ctx.clearRect(0,0,w,h);
+      ctx.lineJoin="round";ctx.lineCap="round";
+      const cx=w*0.5,cy=h*0.40,r=Math.min(w,h)*0.36;
+      const floor=ctx.createRadialGradient(cx,cy+r*1.02,r*0.05,cx,cy+r*1.25,r*1.25);
+      floor.addColorStop(0,"rgba(155,95,255,0.34)");
+      floor.addColorStop(0.42,"rgba(110,60,210,0.07)");
+      floor.addColorStop(1,"rgba(110,60,210,0)");
+      ctx.fillStyle=floor;ctx.fillRect(0,cy+r*0.5,w,h);
+      ctx.save();
+      ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.clip();
+      const glass=ctx.createRadialGradient(cx-r*0.32,cy-r*0.42,r*0.04,cx,cy+r*0.05,r);
+      glass.addColorStop(0,"rgba(255,255,255,0.1)");
+      glass.addColorStop(0.48,"rgba(6,4,16,0.02)");
+      glass.addColorStop(1,"rgba(130,80,200,0.22)");
+      ctx.fillStyle=glass;ctx.fillRect(cx-r,cy-r,r*2,r*2);
+      mesh(cx,cy,r,t);
+      for(let n=0;n<36;n++){
+        const px=cx+Math.sin(n*12.3)*r*0.42;
+        const py=cy+r*0.18+Math.abs(Math.sin(n*4.1))*r*0.28;
+        ctx.fillStyle="rgba(186,140,255,"+(0.2+0.5*Math.abs(Math.sin(t*1.6+n)))+")";
+        ctx.beginPath();ctx.arc(px,py,0.9,0,Math.PI*2);ctx.fill();
+      }
+      ctx.restore();
+      ctx.beginPath();ctx.arc(cx,cy,r-1,0,Math.PI*2);
+      const rim=ctx.createLinearGradient(cx-r,cy-r,cx+r,cy+r);
+      rim.addColorStop(0,"rgba(255,255,255,0.98)");
+      rim.addColorStop(0.18,"rgba(230,210,255,0.4)");
+      rim.addColorStop(0.5,"rgba(160,120,255,0.08)");
+      rim.addColorStop(0.78,"rgba(210,180,255,0.45)");
+      rim.addColorStop(1,"rgba(255,255,255,0.9)");
+      ctx.strokeStyle=rim;ctx.lineWidth=Math.max(1.1,r*0.022);ctx.stroke();
+      ctx.beginPath();ctx.arc(cx-r*0.1,cy-r*0.14,r*0.72,Math.PI*1.18,Math.PI*1.5);
+      ctx.strokeStyle="rgba(255,255,255,0.82)";ctx.lineWidth=Math.max(1.1,r*0.024);ctx.stroke();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
   </script></body></html>`;
 }
 
@@ -172,11 +263,13 @@ function showOrb() {
   }
   const display = screen.getPrimaryDisplay();
   const area = display.workArea;
+  const width = 188;
+  const height = 230;
   orb = new BrowserWindow({
-    width: 280,
-    height: 300,
-    x: Math.round(area.x + (area.width - 280) / 2),
-    y: Math.round(area.y + area.height * 0.62),
+    width,
+    height,
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + Math.max(24, area.height - height - 28)),
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -215,7 +308,7 @@ function startWake() {
   child.stdout.on("data", (chunk) => {
     if (announced || !prefs.listening) return;
     const heard = `${chunk.toString("utf8")}\n${chunk.toString("utf16le")}`.toLowerCase();
-    if (!heard.includes("wake")) return;
+    if (!heard.includes("nova_wake_only")) return;
     announced = true;
     wakeHold = true;
     wakeProblem = "";

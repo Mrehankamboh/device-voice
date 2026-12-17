@@ -152,6 +152,7 @@ export class AiService {
       return { direct: { text: PAID_MODEL_MESSAGE, source: "unavailable" } };
     }
     const note = await publicInfo(text);
+    if (note) return { direct: { text: note, source: "command" } };
     const recentMessages = messages.slice().reverse().map((item) => ({
       role: item.role === "assistant" ? "model" as const : "user" as const,
       text: item.text,

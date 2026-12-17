@@ -45,7 +45,10 @@ async function request(path, options = {}, retry = true) {
   } catch {
     throw new Error("The local backend is not reachable.");
   }
-  if (response.status === 401 && retry && path !== "/auth/refresh" && await refresh()) return request(path, options, false);
+  if (response.status === 401 && retry && path !== "/auth/refresh" && path !== "/auth/login") {
+    const signedIn = (await refresh()) || (await login().then(() => true).catch(() => false));
+    if (signedIn) return request(path, options, false);
+  }
   const text = await response.text();
   const body = text ? JSON.parse(text) : {};
   if (!response.ok) {
@@ -256,7 +259,7 @@ function recognizerCommand(inputLine) {
     "  $engine.LoadGrammar($dictation)",
     "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)",
     "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(6)",
-    "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(2200)",
+    "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)",
     `  ${inputLine}`,
     "  $result = $engine.Recognize()",
     "  $picked = $result",

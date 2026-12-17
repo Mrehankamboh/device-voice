@@ -40,8 +40,9 @@ async function duck(question: string, fetchImpl: typeof fetch): Promise<string> 
   const raw = await readHost(url, fetchImpl, "application/json");
   if (!raw) return "";
   try {
-    const body = JSON.parse(raw) as { AbstractText?: string; Answer?: string };
-    return (body.AbstractText || body.Answer || "").replace(/\s+/g, " ").trim().slice(0, 500);
+    const body = JSON.parse(raw) as { AbstractText?: string; Answer?: string; RelatedTopics?: Array<{ Text?: string }> };
+    const related = (body.RelatedTopics || []).find((item) => item && item.Text)?.Text || "";
+    return (body.Answer || body.AbstractText || related).replace(/\s+/g, " ").trim().slice(0, 500);
   } catch {
     return "";
   }
