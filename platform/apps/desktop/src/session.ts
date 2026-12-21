@@ -23,6 +23,13 @@ function normalizeHeard(text: string) {
     .trim();
 }
 
+function femaleVoice() {
+  const voices = window.speechSynthesis.getVoices();
+  return voices.find((voice) => /zira/i.test(voice.name))
+    || voices.find((voice) => /female/i.test(voice.name) && /^en/i.test(voice.lang))
+    || null;
+}
+
 function speakWindows(text: string) {
   if (!("speechSynthesis" in window)) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -30,8 +37,21 @@ function speakWindows(text: string) {
     utterance.lang = "en-US";
     utterance.onend = () => resolve();
     utterance.onerror = () => resolve();
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
+    const start = () => {
+      const voice = femaleVoice();
+      if (voice) utterance.voice = voice;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    };
+    if (window.speechSynthesis.getVoices().length > 0) start();
+    else {
+      const timer = window.setTimeout(start, 400);
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.clearTimeout(timer);
+        window.speechSynthesis.onvoiceschanged = null;
+        start();
+      };
+    }
   });
 }
 
@@ -182,6 +202,232 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
   return { bytes: wavBytes(await toSpeechPcm(chunks, rate), 16000), heard };
 }
 
+function wakeWords(text: string) {
+  return text.toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function isHeyNova(text: string) {
+  const raw = wakeWords(text);
+  return raw === "hey nova" || raw.startsWith("hey nova ");
+}
+
+function loudestWakeSlice(bytes: ArrayBuffer, seconds: number) {
+  const pcm = new Int16Array(bytes.slice(44));
+  const window = Math.min(pcm.length, Math.floor(16000 * seconds));
+  if (pcm.length <= window) return bytes;
+  let bestAt = 0;
+  let best = -1;
+  for (let at = 0; at + window <= pcm.length; at += 1600) {
+    let energy = 0;
+    for (let index = at; index < at + window; index += 160) energy += pcm[index] * pcm[index];
+    if (energy > best) {
+      best = energy;
+      bestAt = at;
+    }
+  }
+  return wavBytes(pcm.slice(bestAt, bestAt + window), 16000);
+}
+
+async function listenForWake(stop: AbortSignal, onClip: (bytes: ArrayBuffer) => Promise<boolean>): Promise<void> {
+  const stream = await openMic();
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ sampleRate: 16000 });
+  } catch {
+    context = new AudioContext();
+  }
+  if (context.state === "suspended") await context.resume();
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(2048, 1, 1);
+  const mute = context.createGain();
+  mute.gain.value = 0;
+  const rate = context.sampleRate;
+  const preroll = Math.max(1, Math.floor(rate * 0.9));
+  const ring: number[] = [];
+  const queue: Float32Array[][] = [];
+  let speaking = false;
+  let voicedMs = 0;
+  let quietMs = 0;
+  let speechMs = 0;
+  let noise = 0.006;
+  let warmMs = 0;
+  let quietMin = 1;
+  let floorReady = false;
+  let pending: Float32Array[] = [];
+  let wakeWait: (() => void) | null = null;
+  const ping = () => {
+    const resume = wakeWait;
+    wakeWait = null;
+    resume?.();
+  };
+  processor.onaudioprocess = (event) => {
+    if (stop.aborted) return;
+    const data = new Float32Array(event.inputBuffer.getChannelData(0));
+    const frameMs = (data.length / rate) * 1000;
+    warmMs += frameMs;
+    let energy = 0;
+    let crossings = 0;
+    for (let index = 0; index < data.length; index += 1) {
+      energy += data[index] * data[index];
+      if (index > 0 && ((data[index - 1] < 0 && data[index] >= 0) || (data[index - 1] >= 0 && data[index] < 0))) crossings += 1;
+    }
+    const rms = Math.sqrt(energy / data.length);
+    if (warmMs < 450) {
+      if (warmMs > 180) quietMin = Math.min(quietMin, rms);
+      return;
+    }
+    if (!floorReady) {
+      noise = Math.min(0.012, Math.max(0.002, quietMin < 1 ? quietMin : rms));
+      floorReady = true;
+    }
+    if (rms < noise) noise = Math.max(0.002, noise * 0.85 + rms * 0.15);
+    const gate = Math.max(0.016, noise * 2.2);
+    const voice = rms > gate && crossings >= 10;
+    if (!speaking) {
+      for (let index = 0; index < data.length; index += 1) ring.push(data[index]);
+      if (ring.length > preroll) ring.splice(0, ring.length - preroll);
+      if (voice) {
+        voicedMs += frameMs;
+        if (voicedMs >= 140) {
+          speaking = true;
+          speechMs = voicedMs;
+          quietMs = 0;
+          pending = [Float32Array.from(ring)];
+        }
+      } else {
+        voicedMs = 0;
+        noise = Math.min(0.012, noise * 0.98 + rms * 0.02);
+      }
+      return;
+    }
+    pending.push(data);
+    speechMs += frameMs;
+    if (voice) quietMs = 0;
+    else quietMs += frameMs;
+    if (quietMs < 520 && speechMs < 3600) return;
+    speaking = false;
+    voicedMs = 0;
+    const clip = pending;
+    pending = [];
+    ring.length = 0;
+    if (speechMs >= 420 && queue.length < 3) queue.push(clip);
+    speechMs = 0;
+    quietMs = 0;
+    ping();
+  };
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(context.destination);
+  const resumeAudio = window.setInterval(() => {
+    if (context.state === "suspended") void context.resume();
+  }, 1500);
+  const onAbort = () => ping();
+  stop.addEventListener("abort", onAbort);
+  try {
+    while (!stop.aborted) {
+      if (queue.length === 0) {
+        await new Promise<void>((resolve) => {
+          wakeWait = resolve;
+          window.setTimeout(resolve, 400);
+        });
+        continue;
+      }
+      const clip = queue.shift();
+      if (!clip) continue;
+      const bytes = wavBytes(await toSpeechPcm(clip, rate), 16000);
+      if (stop.aborted) break;
+      if (await onClip(bytes)) break;
+    }
+  } finally {
+    window.clearInterval(resumeAudio);
+    stop.removeEventListener("abort", onAbort);
+    processor.onaudioprocess = null;
+    processor.disconnect();
+    source.disconnect();
+    mute.disconnect();
+    stream.getTracks().forEach((track) => track.stop());
+    await context.close();
+  }
+}
+
+async function captureWhileSpeaking(onBarge: () => void, stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard: boolean; barge: boolean }> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  });
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ sampleRate: 16000 });
+  } catch {
+    context = new AudioContext();
+  }
+  if (context.state === "suspended") await context.resume();
+  const source = context.createMediaStreamSource(stream);
+  const processor = context.createScriptProcessor(2048, 1, 1);
+  const mute = context.createGain();
+  mute.gain.value = 0;
+  const chunks: Float32Array[] = [];
+  let heard = false;
+  let barge = false;
+  let silenceMs = 0;
+  let elapsedMs = 0;
+  let loudMs = 0;
+  let echo = 0;
+  let finished = false;
+  const done = new Promise<void>((resolve) => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+    stop.addEventListener("abort", () => {
+      if (!barge) finish();
+    });
+    window.setTimeout(finish, 14000);
+    processor.onaudioprocess = (event) => {
+      if (finished) return;
+      const data = event.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(data));
+      let energy = 0;
+      for (let index = 0; index < data.length; index += 1) energy += data[index] * data[index];
+      const rms = Math.sqrt(energy / data.length);
+      const frameMs = (data.length / context.sampleRate) * 1000;
+      elapsedMs += frameMs;
+      if (elapsedMs < 400) echo = Math.max(echo, rms);
+      const threshold = Math.max(0.03, echo * 2.4);
+      if (!barge && elapsedMs >= 400 && rms > threshold) {
+        loudMs += frameMs;
+        if (loudMs >= 280) {
+          barge = true;
+          heard = true;
+          onBarge();
+        }
+      } else if (!barge) {
+        loudMs = 0;
+      }
+      if (barge) {
+        if (rms > 0.012) {
+          heard = true;
+          silenceMs = 0;
+        } else if (heard) {
+          silenceMs += frameMs;
+        }
+        if ((heard && silenceMs > 420) || elapsedMs > 10000) finish();
+      }
+    };
+  });
+  source.connect(processor);
+  processor.connect(mute);
+  mute.connect(context.destination);
+  await done;
+  processor.disconnect();
+  source.disconnect();
+  mute.disconnect();
+  stream.getTracks().forEach((track) => track.stop());
+  const rate = context.sampleRate;
+  await context.close();
+  return { bytes: wavBytes(await toSpeechPcm(chunks, rate), 16000), heard, barge };
+}
+
 export function usePreviewSession() {
   const [screen, setScreen] = useState<Screen>("assistant");
   const [theme, setTheme] = useState<ThemeMode>("dark");
@@ -201,7 +447,7 @@ export function usePreviewSession() {
   const [editingMemory, setEditingMemory] = useState<string | null>(null);
   const [notes, setNotes] = useState<Array<{ id: string; title: string; body: string }>>([]);
   const [noteDraft, setNoteDraft] = useState("");
-  const [language, setLanguageState] = useState<"en" | "ur" | "hi">("en");
+  const [language, setLanguageState] = useState<"auto" | "en" | "ur" | "hi">("auto");
   const [sharePrompts, setSharePrompts] = useState(false);
   const [accountPassword, setAccountPassword] = useState("");
   const [confirm, setConfirm] = useState<{ id: string; label: string } | null>(null);
@@ -209,6 +455,11 @@ export function usePreviewSession() {
   const audio = useRef<HTMLAudioElement | null>(null);
   const stopRecord = useRef<AbortController | null>(null);
   const micRef = useRef<() => Promise<void>>(async () => undefined);
+  const askRef = useRef<(text: string) => Promise<void>>(async () => undefined);
+  const captureRef = useRef<() => Promise<void>>(async () => undefined);
+  const listenRef = useRef(true);
+  const busyRef = useRef(false);
+  const wakeAbort = useRef<AbortController | null>(null);
   const [profile, setProfile] = useState<{ id: string; name: string; email: string } | null>(null);
 
   async function refresh() {
@@ -221,9 +472,13 @@ export function usePreviewSession() {
     setConnection(status.connected ? "connected" : "offline");
     setProfile(status.user);
     setListeningEnabled(status.listening);
+    if (window.desktop.settings) {
+      const saved = await window.desktop.settings();
+      if (saved.language === "auto" || saved.language === "en" || saved.language === "ur" || saved.language === "hi") setLanguageState(saved.language);
+    }
     setStartup(status.startup);
     setWake(status.wake.reason);
-    setVoiceNote(status.voice.piper ? "Piper is ready." : "Piper is not installed. Windows will speak the reply.");
+    setVoiceNote(status.voice.piper ? "Piper is ready." : "Speaking with the female Windows voice.");
     const saved = await window.desktop.reminders();
     setReminders(saved.rows);
     const due = saved.rows.find((row) => !row.done && new Date(row.dueAt).getTime() <= Date.now());
@@ -250,27 +505,105 @@ export function usePreviewSession() {
   useEffect(() => {
     void refresh();
     const stop = window.desktop?.onWake(() => {
+      void window.desktop?.wakeAck?.();
       void micRef.current();
     });
-    return () => stop?.();
+    let closed = false;
+    const listen = async () => {
+      while (!closed) {
+        if (!window.desktop?.hearWake || !listenRef.current || busyRef.current) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          continue;
+        }
+        const controller = new AbortController();
+        wakeAbort.current = controller;
+        let woke = "";
+        try {
+          await listenForWake(controller.signal, async (bytes) => {
+            if (closed || controller.signal.aborted || busyRef.current || !window.desktop?.hearWake) return false;
+            const heard = await window.desktop.hearWake(bytes);
+            let raw = wakeWords(heard.text);
+            if (!isHeyNova(raw) && bytes.byteLength > 44 + 16000 * 2 * 1.5) {
+              const slice = await window.desktop.hearWake(loudestWakeSlice(bytes, 1.7));
+              const sliced = wakeWords(slice.text);
+              if (isHeyNova(sliced)) raw = sliced;
+            }
+            if (!isHeyNova(raw)) return false;
+            woke = raw;
+            return true;
+          });
+          if (!woke || closed || controller.signal.aborted || busyRef.current) continue;
+          busyRef.current = true;
+          await window.desktop.wakeHit?.();
+          const rest = woke.replace(/^hey nova\s*/, "").trim();
+          if (rest) await askRef.current(rest);
+          else await captureRef.current();
+        } catch {
+          await new Promise((resolve) => window.setTimeout(resolve, 700));
+        } finally {
+          if (wakeAbort.current === controller) wakeAbort.current = null;
+          if (woke) {
+            busyRef.current = false;
+            await window.desktop?.releaseWake?.();
+          }
+        }
+      }
+    };
+    void listen();
+    return () => {
+      closed = true;
+      wakeAbort.current?.abort();
+      stop?.();
+    };
   }, []);
 
-  async function speak(text: string) {
+  async function speak(text: string): Promise<string | null> {
+    await window.desktop?.holdWake?.();
+    const stop = new AbortController();
+    let barged = false;
+    const listening = captureWhileSpeaking(() => {
+      barged = true;
+      stopPlayback();
+    }, stop.signal).catch(() => ({ bytes: new ArrayBuffer(0), heard: false, barge: false }));
     try {
-      if (window.desktop?.speak) {
-        const result = await window.desktop.speak(text);
-        if (result.engine === "piper" && result.audio) {
-          const player = new Audio(`data:audio/wav;base64,${result.audio}`);
-          audio.current = player;
-          await player.play();
-          return;
+      try {
+        if (window.desktop?.speak) {
+          const result = await window.desktop.speak(text);
+          if (result.audio) {
+            const player = new Audio(`data:audio/wav;base64,${result.audio}`);
+            audio.current = player;
+            await player.play();
+            await new Promise<void>((resolve) => {
+              player.onended = () => resolve();
+              player.onerror = () => resolve();
+              const timer = window.setInterval(() => {
+                if (barged || player.ended) {
+                  window.clearInterval(timer);
+                  resolve();
+                }
+              }, 80);
+            });
+            if (!barged) stop.abort();
+            const clip = await listening;
+            if (!clip.barge || !clip.heard || !window.desktop?.hear) return null;
+            const heard = await window.desktop.hear(clip.bytes);
+            return normalizeHeard(heard.text) || null;
+          }
+          if (result.detail) setVoiceNote(result.detail);
         }
-        if (result.detail) setVoiceNote(result.detail);
+      } catch {
+        // The female Windows voice speaks when the wav reply is missing.
       }
-    } catch {
-      // Windows speaks when Piper is missing.
+      await speakWindows(text);
+      if (!barged) stop.abort();
+      const clip = await listening;
+      if (!clip.barge || !clip.heard || !window.desktop?.hear) return null;
+      const heard = await window.desktop.hear(clip.bytes);
+      return normalizeHeard(heard.text) || null;
+    } finally {
+      if (!barged) stop.abort();
+      await window.desktop?.releaseWake?.();
     }
-    await speakWindows(text);
   }
 
   function stopPlayback() {
@@ -290,7 +623,11 @@ export function usePreviewSession() {
       setConfirm(result.confirm || null);
       setMessages((current) => appendMessage(current, "assistant", result.say, at));
       setState("speaking");
-      await speak(result.say);
+      const cutIn = await speak(result.say);
+      if (cutIn) {
+        await ask(cutIn);
+        return;
+      }
       setState("idle");
       if (result.say.startsWith("Reminder")) {
         const saved = await window.desktop.reminders();
@@ -304,10 +641,13 @@ export function usePreviewSession() {
   }
 
   async function onMic() {
+    busyRef.current = true;
+    wakeAbort.current?.abort();
     await window.desktop?.holdWake?.();
     try {
       await captureCommand();
     } finally {
+      busyRef.current = false;
       await window.desktop?.releaseWake?.();
     }
   }
@@ -331,7 +671,7 @@ export function usePreviewSession() {
     }
     window.speechSynthesis?.cancel();
     setState("listening");
-    setNotice("Listening. Speak English, then pause.");
+    setNotice("Listening. Speak, then pause.");
     const controller = new AbortController();
     stopRecord.current = controller;
     try {
@@ -379,6 +719,9 @@ export function usePreviewSession() {
   }
 
   micRef.current = onMic;
+  askRef.current = ask;
+  captureRef.current = captureCommand;
+  listenRef.current = listeningEnabled;
 
   return {
     screen,
@@ -481,7 +824,7 @@ export function usePreviewSession() {
       setMessages([]);
       setConnection("offline");
     },
-    setLanguage: async (next: "en" | "ur" | "hi") => {
+    setLanguage: async (next: "auto" | "en" | "ur" | "hi") => {
       setLanguageState(next);
       if (!window.desktop) return;
       await window.desktop.setLanguage(next);

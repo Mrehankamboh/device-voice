@@ -4,7 +4,7 @@ import { connectionLabel, cssVars, micLabel, stateLabel } from "@voice/shared-ut
 import { MicMark, StopMark } from "./icons";
 import { usePreviewSession } from "./session";
 
-const screens: Screen[] = ["assistant", "history", "settings", "profile"];
+const screens: Screen[] = ["assistant", "history", "settings"];
 
 function OrbitOrb() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -266,10 +266,10 @@ export function App() {
             <div className="row">
               <div>
                 <strong>Language</strong>
-                <p className="muted">English, Urdu, or Hindi for replies.</p>
+                <p className="muted">Auto follows the language you speak. The spoken voice on this PC is English.</p>
               </div>
               <div className="segment" role="group" aria-label="Language">
-                {(["en", "ur", "hi"] as const).map((item) => (
+                {(["auto", "en", "ur", "hi"] as const).map((item) => (
                   <button key={item} type="button" className={session.language === item ? "seg on" : "seg"} onClick={() => void session.setLanguage(item)}>{item}</button>
                 ))}
               </div>
@@ -327,23 +327,6 @@ export function App() {
           </div>
         )}
 
-        {session.screen === "profile" && (
-          <div className="page">
-            <h1>Profile</h1>
-            <div className="card">
-              <div className="avatar" aria-hidden="true">{session.profile ? session.profile.name.slice(0, 1) : "?"}</div>
-              <div>
-                <strong>{session.profile ? session.profile.name : "Not signed in"}</strong>
-                <p className="muted">{session.profile ? session.profile.email : "The desktop app loads this account from the local backend."}</p>
-                <p className="muted">Local account on this computer.</p>
-                <form onSubmit={(event) => { event.preventDefault(); void session.deleteAccount(); }}>
-                  <input aria-label="Password" type="password" value={session.accountPassword} onChange={(event) => session.setAccountPassword(event.target.value)} placeholder="Password to delete account" />
-                  <button className="ghost" type="submit">Delete account</button>
-                </form>
-              </div>
-            </div>
-          </div>
-        )}
       </section>
     </div>
   );

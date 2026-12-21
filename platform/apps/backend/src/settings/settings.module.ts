@@ -52,8 +52,8 @@ class SettingsController {
         throw new BadRequestException(PAID_MODEL_MESSAGE);
       }
     }
-    if (body.language && !["en", "ur", "hi"].includes(body.language)) {
-      throw new BadRequestException("Language must be en, ur, or hi.");
+    if (body.language && !["auto", "en", "ur", "hi"].includes(body.language)) {
+      throw new BadRequestException("Language must be auto, en, ur, or hi.");
     }
     await this.get(user);
     return this.prisma.userSettings.update({ where: { userId: user.id }, data: body });

@@ -1,4 +1,5 @@
 export type Language = "en" | "ur" | "hi";
+export type LanguageSetting = Language | "auto";
 
 export interface ToolCall {
   tool: string;
@@ -39,7 +40,7 @@ export const TOOLS: Record<string, ToolSpec> = {
   list_memory: { sensitive: false, timeoutMs: 2000, args: {} },
   update_memory: { sensitive: false, timeoutMs: 2000, args: { note: { type: "string", min: 1, max: 200 }, next: { type: "string", min: 1, max: 500 } } },
   delete_memory: { sensitive: true, timeoutMs: 2000, args: { note: { type: "string", min: 1, max: 200 } } },
-  set_language: { sensitive: false, timeoutMs: 2000, args: { language: { type: "string", values: ["en", "ur", "hi"] } } },
+  set_language: { sensitive: false, timeoutMs: 2000, args: { language: { type: "string", values: ["auto", "en", "ur", "hi"] } } },
   open_app: { sensitive: false, timeoutMs: 1000, args: { name: { type: "string", values: ["notepad", "calculator", "file explorer", "settings"] } } },
   open_url: { sensitive: false, timeoutMs: 1000, args: { url: { type: "string", min: 12, max: 300 } } },
   search_web: { sensitive: false, timeoutMs: 4000, args: { query: { type: "string", min: 1, max: 200 } } },
@@ -48,6 +49,12 @@ export const TOOLS: Record<string, ToolSpec> = {
 
 export function languageOf(value: string | undefined): Language {
   if (value === "ur" || value === "hi") return value;
+  return "en";
+}
+
+export function languageFromText(text: string): Language {
+  if (/[\u0600-\u06FF]/.test(text)) return "ur";
+  if (/[\u0900-\u097F]/.test(text)) return "hi";
   return "en";
 }
 
@@ -145,9 +152,9 @@ export function detectIntent(text: string, now = new Date()): ToolCall | "confir
   if (editMemory) return { tool: "update_memory", args: { note: editMemory[1], next: editMemory[2] } };
   const forget = phrase.match(/^(?:forget|delete memory)\s+(.+)$/i);
   if (forget) return { tool: "delete_memory", args: { note: forget[1] } };
-  const language = lower.match(/^set language to (english|urdu|hindi|en|ur|hi)$/);
+  const language = lower.match(/^set language to (auto|english|urdu|hindi|en|ur|hi)$/);
   if (language) {
-    const map: Record<string, Language> = { english: "en", urdu: "ur", hindi: "hi", en: "en", ur: "ur", hi: "hi" };
+    const map: Record<string, LanguageSetting> = { auto: "auto", english: "en", urdu: "ur", hindi: "hi", en: "en", ur: "ur", hi: "hi" };
     return { tool: "set_language", args: { language: map[language[1]] } };
   }
   const web = phrase.match(/^(?:search the web for|search for)\s+(.+)$/i);

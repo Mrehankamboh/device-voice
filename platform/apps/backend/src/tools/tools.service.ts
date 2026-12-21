@@ -5,6 +5,7 @@ import {
   appNeedsConfirm,
   containsSecret,
   detectIntent,
+  languageFromText,
   languageOf,
   phrase,
   TOOLS,
@@ -43,7 +44,7 @@ export class ToolsService {
     for (const [key, item] of this.pending) {
       if (item.expires < clock) this.pending.delete(key);
     }
-    const language = await this.language(userId);
+    const language = await this.replyLanguage(userId, text);
     const intent = detectIntent(text, now);
     if (!intent) return null;
     if (intent === "confirm") return this.confirm(userId, language);
@@ -233,6 +234,12 @@ export class ToolsService {
 
   private async language(userId: string): Promise<Language> {
     const settings = await this.prisma.userSettings.findUnique({ where: { userId } });
+    return languageOf(settings?.language);
+  }
+
+  private async replyLanguage(userId: string, text: string): Promise<Language> {
+    const settings = await this.prisma.userSettings.findUnique({ where: { userId } });
+    if (settings?.language === "auto") return languageFromText(text);
     return languageOf(settings?.language);
   }
 

@@ -30,7 +30,8 @@ declare global {
       notes: () => Promise<Array<{ id: string; title: string; body: string }>>;
       addNote: (body: string) => Promise<unknown>;
       deleteNote: (id: string) => Promise<unknown>;
-      setLanguage: (language: "en" | "ur" | "hi") => Promise<unknown>;
+      setLanguage: (language: "auto" | "en" | "ur" | "hi") => Promise<unknown>;
+      settings: () => Promise<{ language?: string }>;
       setSharing: (enabled: boolean) => Promise<unknown>;
       clearHistory: () => Promise<unknown>;
       deleteAccount: (password: string) => Promise<unknown>;
@@ -43,8 +44,11 @@ declare global {
       transcribe: (bytes: ArrayBuffer) => Promise<{ text: string }>;
       listen: () => Promise<{ text: string }>;
       hear: (bytes: ArrayBuffer) => Promise<{ text: string }>;
+      hearWake: (bytes: ArrayBuffer) => Promise<{ text: string }>;
       speak: (text: string) => Promise<{ engine: string; text?: string; audio?: string; detail?: string }>;
+      wakeHit: () => Promise<{ shown: boolean }>;
       holdWake: () => Promise<{ holding: boolean }>;
+      wakeAck: () => Promise<{ heard: boolean }>;
       releaseWake: () => Promise<DesktopStatus["wake"]>;
       onWake: (listener: () => void) => () => void;
     };

@@ -7,6 +7,7 @@ const os = require("os");
 const path = require("path");
 const { run, APPS, openByName } = require("./registry.cjs");
 const api = require("./api.cjs");
+const { ensureLocalBackend } = require("./local-server.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -21,8 +22,12 @@ let tray = null;
 let wakeChild = null;
 let orb = null;
 let wakeHold = false;
+let wakeHolds = 0;
+let wakeBeat = 0;
+let wakeAckTimer = null;
+let pendingWake = false;
 let wakeProblem = "";
-const prefs = { listening: true, startup: false };
+const prefs = { listening: true, startup: false, languageReady: false };
 const wakeScript = [
   "$ErrorActionPreference = 'Stop'",
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
@@ -40,16 +45,28 @@ const wakeScript = [
   "  $wakeGrammar = New-Object System.Speech.Recognition.Grammar($wakeBuilder)",
   "  $wakeGrammar.Name = 'wake'",
   "  $engine.LoadGrammar($wakeGrammar)",
+  "  try {",
+  "    $other = New-Object System.Speech.Recognition.DictationGrammar",
+  "    $other.Name = 'other'",
+  "    $engine.LoadGrammar($other)",
+  "  } catch {}",
   "  $engine.SetInputToDefaultAudioDevice()",
   "  $engine.BabbleTimeout = [TimeSpan]::FromSeconds(2)",
   "  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)",
   "  $engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(600)",
-  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(25)",
+  "  $engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)",
   "  while ($true) {",
+  "    Write-Output 'NOVA_WAKE_ALIVE'",
+  "    [Console]::Out.Flush()",
   "    $heard = $engine.Recognize()",
+  "    if (-not $heard) { continue }",
   "    $text = ''",
-  "    if ($heard -and $heard.Text) { $text = (($heard.Text.ToLowerInvariant() -replace '[^a-z ]', '') -replace '\\s+', ' ').Trim() }",
-  "    if ($heard -and $text -eq 'hey nova' -and $heard.Confidence -ge 0.4) {",
+  "    if ($heard.Text) { $text = (($heard.Text.ToLowerInvariant() -replace '[^a-z ]', '') -replace '\\s+', ' ').Trim() }",
+  "    $grammar = ''",
+  "    if ($heard.Grammar) { $grammar = $heard.Grammar.Name }",
+  "    $phrase = $grammar -eq 'wake' -and $text -eq 'hey nova' -and $heard.Confidence -ge 0.12",
+  "    $clear = $text -eq 'hey nova' -and $heard.Confidence -ge 0.5",
+  "    if ($phrase -or $clear) {",
   "      Write-Output 'NOVA_WAKE_ONLY'",
   "      [Console]::Out.Flush()",
   "      break",
@@ -67,6 +84,7 @@ function loadPrefs() {
     const saved = JSON.parse(fs.readFileSync(prefsPath(), "utf8"));
     if (typeof saved.listening === "boolean") prefs.listening = saved.listening;
     if (typeof saved.startup === "boolean") prefs.startup = saved.startup;
+    if (typeof saved.languageReady === "boolean") prefs.languageReady = saved.languageReady;
   } catch {
     // The first launch has no saved settings.
   }
@@ -114,7 +132,7 @@ function systemInfo() {
 }
 
 function wakeStatus() {
-  const running = Boolean(wakeChild);
+  const running = prefs.listening;
   return {
     available: process.platform === "win32",
     running,
@@ -261,15 +279,38 @@ function hideOrb() {
   if (current && !current.isDestroyed()) current.close();
 }
 
+function wakeHeld() {
+  return wakeHold || wakeHolds > 0;
+}
+
+function deliverWake() {
+  if (!windowRef || windowRef.isDestroyed() || windowRef.webContents.isLoading()) {
+    pendingWake = true;
+    return;
+  }
+  pendingWake = false;
+  windowRef.webContents.send("assistant:wake");
+  clearTimeout(wakeAckTimer);
+  wakeAckTimer = setTimeout(() => {
+    if (!wakeHold) return;
+    wakeHold = false;
+    hideOrb();
+    startWake();
+  }, 5000);
+}
+
 function startWake() {
-  if (process.platform !== "win32" || !prefs.listening || wakeHold || wakeChild) return;
+  return;
+  if (process.platform !== "win32" || !prefs.listening || wakeHeld() || wakeChild) return;
   const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", wakeScript], {
     shell: false,
     windowsHide: true,
   });
   wakeChild = child;
+  wakeBeat = Date.now();
   let announced = false;
   child.stdout.on("data", (chunk) => {
+    wakeBeat = Date.now();
     if (announced || !prefs.listening) return;
     const heard = `${chunk.toString("utf8")}\n${chunk.toString("utf16le")}`.toLowerCase();
     if (!heard.includes("nova_wake_only")) return;
@@ -277,15 +318,23 @@ function startWake() {
     wakeHold = true;
     wakeProblem = "";
     showOrb();
-    windowRef?.webContents.send("assistant:wake");
+    deliverWake();
   });
   child.on("close", (code) => {
     if (wakeChild === child) wakeChild = null;
     if (code === 3) wakeProblem = "English speech recognition is not installed. The mic button still works.";
-    if (!prefs.listening || wakeHold) return;
+    if (!prefs.listening || wakeHeld()) return;
     setTimeout(() => startWake(), code === 0 ? 400 : 5000);
   });
 }
+
+setInterval(() => {
+  if (!prefs.listening || wakeHeld() || !wakeChild) return;
+  if (Date.now() - wakeBeat < 20000) return;
+  const child = wakeChild;
+  wakeChild = null;
+  if (child && !child.killed) child.kill();
+}, 5000);
 
 function confirm(action) {
   const choice = dialog.showMessageBoxSync(windowRef, {
@@ -300,6 +349,22 @@ function confirm(action) {
 }
 
 async function turn(text) {
+  try {
+    return await runTurn(text);
+  } catch (error) {
+    if (!String(error && error.message).includes("not reachable")) throw error;
+    const up = await ensureLocalBackend();
+    if (!up) throw error;
+    try {
+      await api.login();
+    } catch {
+      // The next request reports the same failure if sign-in still cannot finish.
+    }
+    return runTurn(text);
+  }
+}
+
+async function runTurn(text) {
   const result = await run(String(text || ""), {
     spawn: launch,
     confirm,
@@ -342,6 +407,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
       webSecurity: true,
       allowRunningInsecureContent: false,
       preload: path.join(__dirname, "preload.cjs"),
@@ -351,11 +417,36 @@ function createWindow() {
   windowRef.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   if (useBuiltUi()) void windowRef.loadURL("app://voice/index.html");
   else void windowRef.loadURL("http://127.0.0.1:5173");
+  windowRef.webContents.on("did-finish-load", () => {
+    if (!pendingWake) return;
+    deliverWake();
+  });
   windowRef.on("close", (event) => {
     if (!app.isQuiting) {
       event.preventDefault();
       windowRef.hide();
     }
+  });
+  windowRef.on("show", () => {
+    void (async () => {
+      let wasUp = false;
+      try {
+        const response = await fetch("http://127.0.0.1:3040/health");
+        const body = await response.json();
+        wasUp = body.ok === true && body.database === "up";
+      } catch {
+        wasUp = false;
+      }
+      if (wasUp) return;
+      const up = await ensureLocalBackend();
+      if (!up || !windowRef || windowRef.isDestroyed()) return;
+      try {
+        await api.login();
+      } catch {
+        // The reloaded window reports offline if sign-in still cannot finish.
+      }
+      windowRef.webContents.reload();
+    })();
   });
 }
 
@@ -376,6 +467,7 @@ function createTray() {
           }
           else {
             wakeHold = false;
+            wakeHolds = 0;
             startWake();
           }
           refresh();
@@ -417,14 +509,20 @@ app.whenReady().then(async () => {
   });
   if (useBuiltUi()) serveBuiltUi();
   if (prefs.startup) app.setLoginItemSettings({ openAtLogin: true });
-  createWindow();
-  createTray();
-  void api.warmHear();
+  await ensureLocalBackend();
   try {
     await api.login();
+    if (!prefs.languageReady) {
+      await api.setLanguage("auto");
+      prefs.languageReady = true;
+      savePrefs();
+    }
   } catch {
     // The window shows the backend as offline until it is reachable.
   }
+  createWindow();
+  createTray();
+  void api.warmHear();
   startWake();
   if (process.env.VOICE_E2E === "1") {
     windowRef.webContents.once("did-finish-load", () => {
@@ -496,8 +594,9 @@ ipcMain.handle("assistant:note-delete", guard((id) => {
   if (typeof id !== "string" || id.length < 1 || id.length > 80) throw new Error("That note is not valid.");
   return api.deleteNote(id);
 }));
+ipcMain.handle("assistant:settings", guard(() => api.getSettings()));
 ipcMain.handle("assistant:language", guard((language) => {
-  if (language !== "en" && language !== "ur" && language !== "hi") throw new Error("That language is not available.");
+  if (language !== "auto" && language !== "en" && language !== "ur" && language !== "hi") throw new Error("That language is not available.");
   return api.setLanguage(language);
 }));
 ipcMain.handle("assistant:sharing", guard((enabled) => {
@@ -522,8 +621,18 @@ ipcMain.handle("assistant:status", guard(async () => {
     voice = await api.voiceStatus();
     user = await api.me();
     connected = true;
-  } catch {
+  } catch (error) {
     connected = false;
+    if (String(error && error.message).includes("not reachable") && (await ensureLocalBackend())) {
+      try {
+        await api.login();
+        voice = await api.voiceStatus();
+        user = await api.me();
+        connected = true;
+      } catch {
+        connected = false;
+      }
+    }
   }
   return { connected, listening: prefs.listening, startup: prefs.startup, wake: wakeStatus(), voice, user, release: releaseInfo(app.getVersion()) };
 }));
@@ -532,22 +641,32 @@ ipcMain.handle("assistant:listening", guard((enabled) => {
   prefs.listening = enabled;
   savePrefs();
   wakeHold = false;
+  wakeHolds = 0;
   if (!enabled) {
     hideOrb();
     void stopWake();
   } else startWake();
   return { listening: prefs.listening };
 }));
+ipcMain.handle("assistant:wake-hit", guard(() => {
+  showOrb();
+  return { shown: true };
+}));
 ipcMain.handle("assistant:wake-hold", guard(async () => {
-  wakeHold = true;
+  wakeHolds += 1;
   await stopWake();
   return { holding: true };
 }));
+ipcMain.handle("assistant:wake-ack", guard(() => {
+  clearTimeout(wakeAckTimer);
+  return { heard: true };
+}));
 ipcMain.handle("assistant:wake-release", guard(() => {
-  wakeHold = false;
+  wakeHolds = Math.max(0, wakeHolds - 1);
+  if (wakeHolds === 0) wakeHold = false;
   wakeProblem = "";
-  hideOrb();
-  if (prefs.listening) startWake();
+  if (wakeHolds === 0) hideOrb();
+  if (prefs.listening && !wakeHeld()) startWake();
   return wakeStatus();
 }));
 ipcMain.handle("assistant:startup", guard((enabled) => {
@@ -570,6 +689,12 @@ ipcMain.handle("assistant:hear", guard((bytes) => {
   const audio = Buffer.from(bytes || []);
   if (audio.length < 44 || audio.length > 8 * 1024 * 1024) throw new Error("That recording is not valid.");
   return api.hear(audio).then((text) => ({ text }));
+}));
+ipcMain.handle("assistant:hear-wake", guard((bytes) => {
+  if (!prefs.listening) throw new Error("Listening is off.");
+  const audio = Buffer.from(bytes || []);
+  if (audio.length < 44 || audio.length > 8 * 1024 * 1024) throw new Error("That recording is not valid.");
+  return api.hearWake(audio).then((text) => ({ text }));
 }));
 ipcMain.handle("assistant:transcribe", guard((bytes) => {
   if (!prefs.listening) throw new Error("Listening is off.");

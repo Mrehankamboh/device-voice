@@ -20,7 +20,13 @@ export function geminiRequest(input: {
   note?: string;
 }): { system: string; contents: GeminiTurn[] } | { blocked: string } {
   if (!input.share) return { blocked: SHARING_OFF };
-  const language = input.language === "ur" ? "Urdu" : input.language === "hi" ? "Hindi" : "English";
+  const language = input.language === "ur"
+    ? "Urdu"
+    : input.language === "hi"
+      ? "Hindi"
+      : input.language === "auto"
+        ? "the same language as the user's latest message"
+        : "English";
   const memories = input.memories.map(redact).filter((note) => note && note !== "[redacted]").slice(0, 4);
   const contents = input.messages.slice(-16).map((item) => ({
     role: item.role === "assistant" ? "model" as const : "user" as const,

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("desktop", {
   addNote: (body) => ipcRenderer.invoke("assistant:note-add", body),
   deleteNote: (id) => ipcRenderer.invoke("assistant:note-delete", id),
   setLanguage: (language) => ipcRenderer.invoke("assistant:language", language),
+  settings: () => ipcRenderer.invoke("assistant:settings"),
   setSharing: (enabled) => ipcRenderer.invoke("assistant:sharing", enabled),
   clearHistory: () => ipcRenderer.invoke("assistant:clear-history"),
   deleteAccount: (password) => ipcRenderer.invoke("assistant:delete-account", password),
@@ -26,8 +27,11 @@ contextBridge.exposeInMainWorld("desktop", {
   transcribe: (bytes) => ipcRenderer.invoke("assistant:transcribe", bytes),
   listen: () => ipcRenderer.invoke("assistant:listen"),
   hear: (bytes) => ipcRenderer.invoke("assistant:hear", bytes),
+  hearWake: (bytes) => ipcRenderer.invoke("assistant:hear-wake", bytes),
   speak: (text) => ipcRenderer.invoke("assistant:speak", text),
+  wakeHit: () => ipcRenderer.invoke("assistant:wake-hit"),
   holdWake: () => ipcRenderer.invoke("assistant:wake-hold"),
+  wakeAck: () => ipcRenderer.invoke("assistant:wake-ack"),
   releaseWake: () => ipcRenderer.invoke("assistant:wake-release"),
   onWake: (listener) => {
     const wrapped = () => listener();

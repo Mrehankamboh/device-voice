@@ -154,6 +154,10 @@ async function setLanguage(language) {
   return request("/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ language }) });
 }
 
+async function getSettings() {
+  return request("/settings");
+}
+
 async function setSharing(enabled) {
   return request("/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ sharePrompts: enabled }) });
 }
@@ -324,7 +328,7 @@ function localModelPaths() {
     path.resolve(__dirname, "..", "..", "..", "..", "models", "whisper"),
     path.resolve(path.dirname(process.execPath), "..", "..", "..", "..", "..", "models", "whisper"),
   ];
-  const dir = dirs.find((folder) => fs.existsSync(path.join(folder, "ggml-base.en.bin"))) || dirs[0];
+  const dir = dirs.find((folder) => fs.existsSync(path.join(folder, "ggml-base.bin")) || fs.existsSync(path.join(folder, "ggml-base.en.bin"))) || dirs[0];
   const candidates = [
     path.join(dir, "whisper-cli.exe"),
     path.join(dir, "main.exe"),
@@ -338,9 +342,11 @@ function localModelPaths() {
     path.join(dir, "bin", "Release", "whisper-server.exe"),
   ];
   const server = serverCandidates.find((file) => fs.existsSync(file)) || "";
-  const modelFile = path.join(dir, "ggml-base.en.bin");
+  const multilingual = path.join(dir, "ggml-base.bin");
+  const english = path.join(dir, "ggml-base.en.bin");
+  const modelFile = fs.existsSync(multilingual) ? multilingual : english;
   const model = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : modelFile;
-  return { bin, server, model: fs.existsSync(model) ? model : "" };
+  return { bin, server, model: fs.existsSync(model) ? model : "", multilingual: /ggml-base\.bin$/i.test(model) };
 }
 
 const HEAR_PORT = 8178;
@@ -355,7 +361,7 @@ function hearServerUp() {
 }
 
 function warmHear() {
-  const { server, model } = localModelPaths();
+  const { server, model, multilingual } = localModelPaths();
   if (!server || !model) return Promise.resolve(false);
   if (!hearReady) {
     hearReady = hearServerUp().then(async (up) => {
@@ -364,14 +370,13 @@ function warmHear() {
         "-m", model,
         "--host", "127.0.0.1",
         "--port", String(HEAR_PORT),
-        "-l", "en",
+        "-l", multilingual ? "auto" : "en",
         "-t", "4",
         "--beam-size", "1",
         "--best-of", "1",
         "--no-timestamps",
         "--suppress-nst",
         "--prompt", HEAR_PROMPT,
-        "--carry-initial-prompt",
       ], {
         cwd: path.dirname(server),
         shell: false,
@@ -394,13 +399,14 @@ function warmHear() {
   return hearReady;
 }
 
-function whisperCli(bytes) {
-  const { bin, model } = localModelPaths();
+function whisperCli(bytes, prompt = HEAR_PROMPT, language = "auto") {
+  const { bin, model, multilingual } = localModelPaths();
   if (!bin || !model) return windowsHear(bytes);
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
   fs.writeFileSync(file, Buffer.from(bytes));
+  const hearLanguage = multilingual ? language : "en";
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-m", model, "-f", file, "-l", "en", "-t", "4", "--beam-size", "1", "--best-of", "1", "--no-timestamps", "--prompt", HEAR_PROMPT], {
+    const child = spawn(bin, ["-m", model, "-f", file, "-l", hearLanguage, "-t", "4", "--beam-size", "1", "--best-of", "1", "--no-timestamps", "--prompt", prompt], {
       cwd: path.dirname(bin),
       shell: false,
       windowsHide: true,
@@ -427,28 +433,34 @@ function whisperCli(bytes) {
   });
 }
 
-async function whisperHear(bytes) {
-  if (!await warmHear()) return whisperCli(bytes);
+async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "auto") {
+  const { multilingual } = localModelPaths();
+  const hearLanguage = multilingual ? language : "en";
+  if (!await warmHear()) return whisperCli(bytes, prompt, hearLanguage);
   const form = new FormData();
   form.set("file", new Blob([Buffer.from(bytes)], { type: "audio/wav" }), "speech.wav");
   form.set("response_format", "json");
   form.set("temperature", "0");
-  form.set("language", "en");
-  form.set("prompt", HEAR_PROMPT);
+  form.set("language", hearLanguage);
+  form.set("prompt", prompt);
   const controller = new AbortController();
   hearAbort = controller;
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(`${HEAR_URL}/inference`, { method: "POST", body: form, signal: controller.signal });
-    if (!response.ok) return whisperCli(bytes);
+    if (!response.ok) return whisperCli(bytes, prompt, hearLanguage);
     const body = await response.json();
     return String(body.text || "").replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim();
   } catch {
-    return whisperCli(bytes);
+    return whisperCli(bytes, prompt, hearLanguage);
   } finally {
     clearTimeout(timer);
     if (hearAbort === controller) hearAbort = null;
   }
+}
+
+function hearWake(bytes) {
+  return whisperHear(bytes, "hey nova.", "en");
 }
 
 function windowsHear(bytes) {
@@ -486,6 +498,51 @@ async function transcribe(bytes) {
   throw new Error(body.message || "Speech could not be transcribed.");
 }
 
+function windowsFemaleWav(text) {
+  const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const say = path.join(os.tmpdir(), `voice-say-${id}.txt`);
+  const wav = path.join(os.tmpdir(), `voice-say-${id}.wav`);
+  fs.writeFileSync(say, Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(String(text).slice(0, 2000), "utf16le"),
+  ]));
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Speech",
+    "$text = Get-Content -LiteralPath $env:VOICE_SAY -Encoding Unicode -Raw",
+    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
+    "$voice = @($synth.GetInstalledVoices()) | Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Female' -and $_.VoiceInfo.Culture.Name -eq 'en-US' } | Select-Object -First 1",
+    "if (-not $voice) { $voice = @($synth.GetInstalledVoices()) | Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Female' } | Select-Object -First 1 }",
+    "if (-not $voice) { throw 'Windows has no female voice installed.' }",
+    "$synth.SelectVoice($voice.VoiceInfo.Name)",
+    "$synth.SetOutputToWaveFile($env:VOICE_WAV)",
+    "$synth.Speak($text)",
+    "$synth.Dispose()",
+  ].join("\n");
+  return new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
+      shell: false,
+      windowsHide: true,
+      env: { ...process.env, VOICE_SAY: say, VOICE_WAV: wav },
+    });
+    let err = "";
+    const timer = setTimeout(() => {
+      if (!child.killed) child.kill();
+    }, 20000);
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      try {
+        if (code !== 0 || !fs.existsSync(wav)) reject(new Error(err.trim() || "Windows could not speak."));
+        else resolve(fs.readFileSync(wav));
+      } finally {
+        fs.rmSync(say, { force: true });
+        fs.rmSync(wav, { force: true });
+      }
+    });
+  });
+}
+
 async function speak(text) {
   try {
     const response = await fetch(`${API}/voice/speak`, {
@@ -493,13 +550,20 @@ async function speak(text) {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ text }),
     });
-    if (!response.ok) return { engine: "windows", text };
-    const audio = Buffer.from(await response.arrayBuffer());
-    if (audio.length < 44) return { engine: "windows", text };
-    return { engine: "piper", audio: audio.toString("base64") };
+    if (response.ok) {
+      const audio = Buffer.from(await response.arrayBuffer());
+      if (audio.length >= 44) return { engine: "piper", audio: audio.toString("base64") };
+    }
   } catch {
-    return { engine: "windows", text };
+    // The female Windows voice speaks when Piper is missing.
   }
+  try {
+    const audio = await windowsFemaleWav(text);
+    if (audio.length >= 44) return { engine: "windows", audio: audio.toString("base64") };
+  } catch {
+    // The window voice list is the last fallback.
+  }
+  return { engine: "windows", text };
 }
 
 async function voiceStatus() {
@@ -510,4 +574,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, warmHear, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, hearWake, warmHear, cancelListen, speak, voiceStatus, me, API };
