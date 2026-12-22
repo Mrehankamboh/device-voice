@@ -206,3 +206,7 @@ This is a local build, not a production release.
 - Spoken replies on this PC use the English Windows voices that are installed here.
 
 The run that produced those results is written up in [docs/phase-7.md](docs/phase-7.md). The layout decision is in [docs/phase-0-architecture.md](docs/phase-0-architecture.md). Phone limits are in [docs/phase-4-mobile.md](docs/phase-4-mobile.md).
+
+## Landing page
+
+The Voice landing page is in `landing/`. From that folder, run `node server.cjs` and open http://127.0.0.1:4173.

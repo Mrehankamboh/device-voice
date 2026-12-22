@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Voice is a Windows assistant. Say Hey Nova, then speak. It listens on this computer and answers in a female voice."
+    />
+    <title>Voice | Say Hey Nova</title>
+    <link rel="stylesheet" href="styles.css?v=11" />
+  </head>
+  <body>
+    <div class="veil" id="veil" aria-hidden="true">
+      <div class="veil-stage">
+        <span class="veil-ring"></span>
+        <canvas class="orb-canvas" data-orb="132" aria-hidden="true"></canvas>
+        <p class="veil-kicker">Voice</p>
+        <p class="veil-phrase">Hey Nova</p>
+      </div>
+    </div>
+
+    <header class="site-header" id="site-header">
+      <div class="nav-glass">
+        <a class="brand" href="#top">
+          <canvas class="orb-mark" data-orb="28" aria-hidden="true"></canvas>
+          Voice
+        </a>
+        <button class="menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+        <nav class="site-nav" id="site-nav" aria-label="Page">
+          <a href="#features">Features</a>
+          <a href="#privacy">Privacy</a>
+          <a href="#how-it-works">How It Works</a>
+          <a href="#start">Start</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero" id="hero" aria-label="Introduction">
+        <div class="hero-copy">
+          <p class="eyebrow" data-rise>Windows assistant</p>
+          <h1 data-split>Say Hey Nova.<br />Voice is listening.</h1>
+          <p class="lede" data-rise>Speak, then pause. The same orb from the Voice window appears, the work runs, and the orb goes away. The microphone button still works.</p>
+          <div class="hero-actions" data-rise>
+            <a class="btn btn-primary" href="#start">Start Voice</a>
+            <a class="btn btn-ghost" href="#features">See features</a>
+          </div>
+          <p class="hero-meta" data-rise>Hey Nova <span></span> Local on this PC <span></span> Female voice</p>
+        </div>
+        <div class="hero-orb">
+          <canvas class="orb-canvas" data-orb="380" aria-hidden="true"></canvas>
+        </div>
+      </section>
+
+      <section class="section" id="features" aria-labelledby="features-title">
+        <div class="wrap split-head">
+          <p class="eyebrow" data-rise>Features</p>
+          <h2 id="features-title" data-split>Built for a short conversation.</h2>
+        </div>
+        <div class="wrap feature-list">
+          <article class="feature reveal">
+            <span class="feature-num">01</span>
+            <h3 data-split>Hey Nova wake</h3>
+            <p data-rise>Only Hey Nova wakes the assistant. Other words do not open it.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">02</span>
+            <h3 data-split>Same listening orb</h3>
+            <p data-rise>The full window can stay closed. The Voice orb appears, listens, then leaves.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">03</span>
+            <h3 data-split>Female spoken replies</h3>
+            <p data-rise>Answers are spoken with the female Windows voice on this computer.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">04</span>
+            <h3 data-split>Speak over a reply</h3>
+            <p data-rise>If you talk while Voice is speaking, it stops and listens to you.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">05</span>
+            <h3 data-split>Apps, sites, and chats</h3>
+            <p data-rise>Open allowed apps and sites, check the time, or open a WhatsApp chat.</p>
+          </article>
+          <article class="feature reveal">
+            <span class="feature-num">06</span>
+            <h3 data-split>Notes and reminders</h3>
+            <p data-rise>Keep notes, reminders, memories, and conversation history on this PC.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section privacy" id="privacy" aria-labelledby="privacy-title">
+        <div class="wrap privacy-layout">
+          <div class="privacy-orb reveal">
+            <canvas class="orb-canvas" data-orb="280" aria-hidden="true"></canvas>
+          </div>
+          <div class="reveal">
+            <p class="eyebrow" data-rise>Privacy</p>
+            <h2 id="privacy-title" data-split>It stays on this computer.</h2>
+            <p class="lede" data-rise>Voice runs on this Windows PC. The local service stays on this machine.</p>
+            <ul class="plain-list">
+              <li>Wake word is Hey Nova</li>
+              <li>Local service on this computer</li>
+              <li>Allowed apps and sites only</li>
+              <li>No general command shell</li>
+              <li>No typing into password fields</li>
+              <li>History stays in the local app</li>
+            </ul>
+            <p class="fine" data-rise>This is how the assistant is built. It is not a claim that every risk is gone.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section how" id="how-it-works" aria-labelledby="how-title">
+        <div class="wrap how-layout">
+          <div class="how-intro">
+            <p class="eyebrow" data-rise>How it works</p>
+            <h2 id="how-title" data-split>Say it. Then it answers.</h2>
+            <p class="lede" data-rise>Four moments, from the wake word to the spoken reply. The full window can stay closed.</p>
+            <div class="how-stage">
+              <canvas class="orb-canvas" data-orb="168" aria-hidden="true"></canvas>
+              <p class="how-live" id="how-live">Hey Nova</p>
+              <p class="how-live-note" id="how-live-note">The orb appears and listens.</p>
+            </div>
+          </div>
+          <ol class="how-steps">
+            <li class="how-step" data-live="Hey Nova" data-note="The orb appears and listens.">
+              <span class="how-num">01</span>
+              <div>
+                <p class="how-say">“Hey Nova”</p>
+                <h3 data-split>Say Hey Nova</h3>
+                <p data-rise>Only that phrase wakes Voice. The small orb shows, and you do not need to open the full window first.</p>
+              </div>
+            </li>
+            <li class="how-step" data-live="Open Facebook" data-note="Speak the command, then pause.">
+              <span class="how-num">02</span>
+              <div>
+                <p class="how-say">“Open Facebook”</p>
+                <h3 data-split>Speak, then pause</h3>
+                <p data-rise>Say the command, then pause. The microphone button starts the same listening.</p>
+              </div>
+            </li>
+            <li class="how-step" data-live="Working" data-note="Voice opens the allowed app or site.">
+              <span class="how-num">03</span>
+              <div>
+                <p class="how-say">Allowed work only</p>
+                <h3 data-split>Voice does the work</h3>
+                <p data-rise>It opens an allowed app or site, or answers the question. It does not run a general shell.</p>
+              </div>
+            </li>
+            <li class="how-step" data-live="Reply spoken" data-note="The female voice answers.">
+              <span class="how-num">04</span>
+              <div>
+                <p class="how-say">Female voice</p>
+                <h3 data-split>Hear the reply</h3>
+                <p data-rise>The female Windows voice answers. Speak again if you want to interrupt.</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+        <p class="wrap fine how-note" data-rise>Language can be Auto, English, Urdu, or Hindi. The spoken voice on this PC is English.</p>
+      </section>
+
+      <section class="section start" id="start" aria-labelledby="start-title">
+        <div class="wrap start-layout">
+          <div class="start-intro">
+            <p class="eyebrow" data-rise>Start</p>
+            <h2 id="start-title" data-split>Open Voice once. Then just speak.</h2>
+            <p class="lede" data-rise>Use the desktop Voice icon the first time. The local service starts with the app and stays available after the window is closed.</p>
+            <div class="start-stage">
+              <canvas class="orb-canvas" data-orb="156" aria-hidden="true"></canvas>
+              <p class="start-ready" data-rise>After that, Hey Nova is enough.</p>
+              <p class="start-ready-note" data-rise>The full window can stay closed. The tray icon still opens it.</p>
+            </div>
+          </div>
+          <ol class="start-steps">
+            <li class="start-step reveal">
+              <span class="start-num">01</span>
+              <div>
+                <p class="start-kicker">Desktop</p>
+                <h3 data-split>Open Voice</h3>
+                <p data-rise>Use the desktop shortcut. The local service starts with the app.</p>
+              </div>
+            </li>
+            <li class="start-step reveal">
+              <span class="start-num">02</span>
+              <div>
+                <p class="start-kicker">Windows</p>
+                <h3 data-split>Allow the microphone</h3>
+                <p data-rise>Windows must allow desktop apps to use the microphone.</p>
+              </div>
+            </li>
+            <li class="start-step reveal">
+              <span class="start-num">03</span>
+              <div>
+                <p class="start-kicker">Wake</p>
+                <h3 data-split>Say Hey Nova</h3>
+                <p data-rise>Wait for the orb, then speak your command and pause.</p>
+              </div>
+            </li>
+            <li class="start-step reveal">
+              <span class="start-num">04</span>
+              <div>
+                <p class="start-kicker">Window</p>
+                <h3 data-split>Or press the mic</h3>
+                <p data-rise>The microphone button in the window starts the same listening.</p>
+              </div>
+            </li>
+            <li class="start-step reveal">
+              <span class="start-num">05</span>
+              <div>
+                <p class="start-kicker">Tray</p>
+                <h3 data-split>Close only hides it</h3>
+                <p data-rise>Closing the window hides it. Use the tray icon to open it again.</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="section" id="faq" aria-labelledby="faq-title">
+        <div class="wrap faq-layout">
+          <div>
+            <p class="eyebrow" data-rise>FAQ</p>
+            <h2 id="faq-title" data-split>Questions</h2>
+            <div class="faq-list">
+              <details class="reveal">
+                <summary>What wakes Voice?</summary>
+                <p>Say Hey Nova. Other words and ordinary noise are not the wake phrase.</p>
+              </details>
+              <details class="reveal">
+                <summary>Do I need to open the window?</summary>
+                <p>No. After Voice is running, Hey Nova shows the small orb. The tray Open action and the desktop icon still open the window.</p>
+              </details>
+              <details class="reveal">
+                <summary>What voice does it use?</summary>
+                <p>Replies use the female Windows voice installed on this computer.</p>
+              </details>
+              <details class="reveal">
+                <summary>Can I interrupt a reply?</summary>
+                <p>Yes. If you speak while Voice is answering, it stops and listens.</p>
+              </details>
+              <details class="reveal">
+                <summary>Which languages can I set?</summary>
+                <p>Settings can be Auto, English, Urdu, or Hindi. The spoken voice on this PC is English.</p>
+              </details>
+              <details class="reveal">
+                <summary>Does it run a command shell?</summary>
+                <p>No. It opens an allowed set of apps and sites. It does not run a general shell, and it does not type into password fields.</p>
+              </details>
+              <details class="reveal">
+                <summary>Where does history stay?</summary>
+                <p>Notes, reminders, memories, and conversation history stay with the local app on this computer.</p>
+              </details>
+              <details class="reveal">
+                <summary>Is there a phone app?</summary>
+                <p>Yes. A matching phone app can be installed from the Voice APK on this computer.</p>
+              </details>
+            </div>
+          </div>
+          <div class="faq-orb reveal">
+            <canvas class="orb-canvas" data-orb="220" aria-hidden="true"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-glass">
+        <div class="footer-hero">
+          <div>
+            <p class="eyebrow" data-rise>Voice</p>
+            <h2 data-split>Say Hey Nova.<br />Then speak.</h2>
+            <p class="lede" data-rise>A Windows assistant that listens on this computer and answers in a female voice.</p>
+            <a class="btn btn-primary" href="#start">Start Voice</a>
+          </div>
+          <canvas class="orb-canvas" data-orb="168" aria-hidden="true"></canvas>
+        </div>
+
+        <div class="footer-cols">
+          <nav aria-label="Footer">
+            <p class="footer-label">Navigate</p>
+            <a href="#features">Features</a>
+            <a href="#privacy">Privacy</a>
+            <a href="#how-it-works">How It Works</a>
+            <a href="#start">Start</a>
+            <a href="#faq">FAQ</a>
+          </nav>
+          <nav aria-label="Social">
+            <p class="footer-label">Social</p>
+            <a href="https://github.com/Mrehankamboh" target="_blank" rel="noreferrer">GitHub</a>
+          </nav>
+          <div>
+            <p class="footer-label">On this PC</p>
+            <p>Wake word: Hey Nova</p>
+            <p>Local service only</p>
+            <p>Female spoken replies</p>
+          </div>
+        </div>
+
+        <div class="footer-base">
+          <p>© 2026 Voice. All rights reserved.</p>
+          <p>Local on this PC.</p>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js?v=9"></script>
+  </body>
+</html>
