@@ -328,7 +328,7 @@ function localModelPaths() {
     path.resolve(__dirname, "..", "..", "..", "..", "models", "whisper"),
     path.resolve(path.dirname(process.execPath), "..", "..", "..", "..", "..", "models", "whisper"),
   ];
-  const dir = dirs.find((folder) => fs.existsSync(path.join(folder, "ggml-base.bin")) || fs.existsSync(path.join(folder, "ggml-base.en.bin"))) || dirs[0];
+  const dir = dirs.find((folder) => fs.existsSync(path.join(folder, "ggml-tiny.bin")) || fs.existsSync(path.join(folder, "ggml-base.bin")) || fs.existsSync(path.join(folder, "ggml-base.en.bin"))) || dirs[0];
   const candidates = [
     path.join(dir, "whisper-cli.exe"),
     path.join(dir, "main.exe"),
@@ -342,11 +342,12 @@ function localModelPaths() {
     path.join(dir, "bin", "Release", "whisper-server.exe"),
   ];
   const server = serverCandidates.find((file) => fs.existsSync(file)) || "";
+  const tiny = path.join(dir, "ggml-tiny.bin");
   const multilingual = path.join(dir, "ggml-base.bin");
   const english = path.join(dir, "ggml-base.en.bin");
-  const modelFile = fs.existsSync(multilingual) ? multilingual : english;
+  const modelFile = fs.existsSync(tiny) ? tiny : fs.existsSync(multilingual) ? multilingual : english;
   const model = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : modelFile;
-  return { bin, server, model: fs.existsSync(model) ? model : "", multilingual: /ggml-base\.bin$/i.test(model) };
+  return { bin, server, model: fs.existsSync(model) ? model : "", multilingual: !/ggml-base\.en\.bin$/i.test(model) };
 }
 
 const HEAR_PORT = 8178;
@@ -459,6 +460,24 @@ async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "auto") {
   }
 }
 
+let hearLanguageCache = { at: 0, value: "auto" };
+
+async function hearLanguage() {
+  if (Date.now() - hearLanguageCache.at < 4000) return hearLanguageCache.value;
+  try {
+    const settings = await getSettings();
+    const language = settings?.language;
+    hearLanguageCache = { at: Date.now(), value: language === "en" || language === "ur" || language === "hi" ? language : "auto" };
+  } catch {
+    hearLanguageCache = { at: Date.now(), value: "auto" };
+  }
+  return hearLanguageCache.value;
+}
+
+async function hearSpeech(bytes) {
+  return whisperHear(bytes, HEAR_PROMPT, await hearLanguage());
+}
+
 function hearWake(bytes) {
   return whisperHear(bytes, "hey nova.", "en");
 }
@@ -498,49 +517,104 @@ async function transcribe(bytes) {
   throw new Error(body.message || "Speech could not be transcribed.");
 }
 
-function windowsFemaleWav(text) {
-  const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const say = path.join(os.tmpdir(), `voice-say-${id}.txt`);
-  const wav = path.join(os.tmpdir(), `voice-say-${id}.wav`);
-  fs.writeFileSync(say, Buffer.concat([
-    Buffer.from([0xff, 0xfe]),
-    Buffer.from(String(text).slice(0, 2000), "utf16le"),
-  ]));
-  const command = [
+let speakChild = null;
+let speakReady = null;
+let speakQueue = Promise.resolve();
+const speakWaiters = [];
+
+function speakScript() {
+  return [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Speech",
-    "$text = Get-Content -LiteralPath $env:VOICE_SAY -Encoding Unicode -Raw",
     "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
     "$voice = @($synth.GetInstalledVoices()) | Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Female' -and $_.VoiceInfo.Culture.Name -eq 'en-US' } | Select-Object -First 1",
     "if (-not $voice) { $voice = @($synth.GetInstalledVoices()) | Where-Object { $_.Enabled -and $_.VoiceInfo.Gender -eq 'Female' } | Select-Object -First 1 }",
     "if (-not $voice) { throw 'Windows has no female voice installed.' }",
     "$synth.SelectVoice($voice.VoiceInfo.Name)",
-    "$synth.SetOutputToWaveFile($env:VOICE_WAV)",
-    "$synth.Speak($text)",
+    "[Console]::Out.WriteLine('READY')",
+    "[Console]::Out.Flush()",
+    "while ($true) {",
+    "  $wav = [Console]::In.ReadLine()",
+    "  if ($null -eq $wav -or $wav -eq 'QUIT') { break }",
+    "  $say = [Console]::In.ReadLine()",
+    "  $text = Get-Content -LiteralPath $say -Encoding Unicode -Raw",
+    "  $synth.SetOutputToWaveFile($wav)",
+    "  $synth.Speak($text)",
+    "  $synth.SetOutputToNull()",
+    "  [Console]::Out.WriteLine('OK')",
+    "  [Console]::Out.Flush()",
+    "}",
     "$synth.Dispose()",
   ].join("\n");
-  return new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], {
+}
+
+function warmSpeak() {
+  if (speakReady) return speakReady;
+  speakReady = new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", speakScript()], {
       shell: false,
       windowsHide: true,
-      env: { ...process.env, VOICE_SAY: say, VOICE_WAV: wav },
     });
-    let err = "";
+    speakChild = child;
+    let buf = "";
     const timer = setTimeout(() => {
-      if (!child.killed) child.kill();
-    }, 20000);
-    child.stderr.on("data", (chunk) => { err += chunk; });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      try {
-        if (code !== 0 || !fs.existsSync(wav)) reject(new Error(err.trim() || "Windows could not speak."));
-        else resolve(fs.readFileSync(wav));
-      } finally {
-        fs.rmSync(say, { force: true });
-        fs.rmSync(wav, { force: true });
+      reject(new Error("Windows voice did not start."));
+    }, 15000);
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (line.trim() === "READY") {
+          clearTimeout(timer);
+          resolve(true);
+        } else if (line.trim() === "OK" || line.trim() === "ERR") {
+          const waiter = speakWaiters.shift();
+          if (waiter) waiter(line.trim());
+        }
       }
     });
+    child.on("close", () => {
+      speakChild = null;
+      speakReady = null;
+      while (speakWaiters.length) speakWaiters.shift()("ERR");
+    });
+    child.stderr.on("data", () => {});
+  }).catch((error) => {
+    speakReady = null;
+    throw error;
   });
+  return speakReady;
+}
+
+function windowsFemaleWav(text) {
+  const run = speakQueue.then(async () => {
+    await warmSpeak();
+    const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const say = path.join(os.tmpdir(), `voice-say-${id}.txt`);
+    const wav = path.join(os.tmpdir(), `voice-say-${id}.wav`);
+    fs.writeFileSync(say, Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(String(text).slice(0, 2000), "utf16le"),
+    ]));
+    try {
+      const status = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Windows voice timed out.")), 20000);
+        speakWaiters.push((line) => {
+          clearTimeout(timer);
+          resolve(line);
+        });
+        speakChild.stdin.write(`${wav}\n${say}\n`);
+      });
+      if (status !== "OK" || !fs.existsSync(wav)) throw new Error("Windows could not speak.");
+      return fs.readFileSync(wav);
+    } finally {
+      try { fs.rmSync(say, { force: true }); } catch {}
+      try { fs.rmSync(wav, { force: true }); } catch {}
+    }
+  });
+  speakQueue = run.then(() => {}, () => {});
+  return run;
 }
 
 async function speak(text) {
@@ -574,4 +648,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: whisperHear, hearWake, warmHear, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: hearSpeech, hearWake, warmHear, warmSpeak, cancelListen, speak, voiceStatus, me, API };

@@ -1,10 +1,16 @@
 import { useEffect, useRef } from "react";
 import type { Screen } from "@voice/shared-types";
 import { connectionLabel, cssVars, micLabel, stateLabel } from "@voice/shared-utils";
-import { MicMark, StopMark } from "./icons";
+import { AssistantMark, HistoryMark, MicMark, SettingsMark, StopMark } from "./icons";
 import { usePreviewSession } from "./session";
 
 const screens: Screen[] = ["assistant", "history", "settings"];
+const screenMark: Partial<Record<Screen, typeof AssistantMark>> = {
+  assistant: AssistantMark,
+  history: HistoryMark,
+  settings: SettingsMark,
+};
+const languageLabel = { auto: "Auto", en: "English", ur: "Urdu", hi: "Hindi" } as const;
 
 function OrbitOrb() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -115,22 +121,38 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <div className="brand">Voice</div>
+        <div className="brand">
+          <span className="mark" aria-hidden="true" />
+          <div>
+            <strong>Voice</strong>
+            <span>Nova</span>
+          </div>
+        </div>
         <nav className="navs" aria-label="Sections">
-          {screens.map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={session.screen === item ? "nav active" : "nav"}
-              onClick={() => session.setScreen(item)}
-            >
-              {item[0].toUpperCase() + item.slice(1)}
-            </button>
-          ))}
+          {screens.map((item) => {
+            const Mark = screenMark[item] ?? AssistantMark;
+            return (
+              <button
+                key={item}
+                type="button"
+                className={session.screen === item ? "nav active" : "nav"}
+                aria-current={session.screen === item ? "page" : undefined}
+                onClick={() => session.setScreen(item)}
+              >
+                <Mark />
+                {item[0].toUpperCase() + item.slice(1)}
+              </button>
+            );
+          })}
         </nav>
+        <p className="side-note">Wake word · {session.wake}</p>
       </aside>
       <section className="main">
         <header className="bar">
+          <div>
+            <p className="eyebrow">{session.screen === "assistant" ? "Assistant" : session.screen === "history" ? "Saved chats" : "Preferences"}</p>
+            <h1 className="title">{session.screen === "assistant" ? "Conversation" : session.screen === "history" ? "History" : "Settings"}</h1>
+          </div>
           <div className="status" aria-live="polite">
             <span className={session.connection === "connected" ? "pill on" : "pill"}>{connectionLabel(session.connection)}</span>
             <span className={session.mic === "live" ? "pill on" : session.mic === "denied" ? "pill bad" : "pill"}>{micLabel(session.mic)}</span>
@@ -145,23 +167,25 @@ export function App() {
           <div className="stage">
             <div className="hero">
               <OrbitOrb />
-              <div className={`wave state-${session.state}`} aria-hidden="true">
-                {Array.from({ length: 12 }, (_, index) => <i key={index} />)}
+              <div className="hero-copy">
+                <div className={`wave state-${session.state}`} aria-hidden="true">
+                  {Array.from({ length: 12 }, (_, index) => <i key={index} />)}
+                </div>
+                <p className="state">{stateLabel[session.state]}</p>
+                {session.notice ? <p className={session.state === "error" ? "banner" : "hint"}>{session.notice}</p> : <p className="hint">{window.desktop ? (session.listeningEnabled ? "Say Hey Nova, then speak and pause. The mic button still works." : "Listening is off.") : "Commands run in the desktop window."}</p>}
+                {session.confirm ? (
+                  <div className="segment">
+                    <button className="seg on" type="button" onClick={() => void session.allowPending()}>Allow</button>
+                    <button className="seg" type="button" onClick={() => void session.cancelPending()}>Cancel</button>
+                  </div>
+                ) : null}
               </div>
-              <p className="state">{stateLabel[session.state]}</p>
               <button className={busy ? "mic stop" : "mic"} type="button" onClick={session.onMic} aria-label={busy ? "Stop" : "Microphone"}>
                 {busy ? <StopMark /> : <MicMark />}
               </button>
-              {session.notice ? <p className={session.state === "error" ? "banner" : "hint"}>{session.notice}</p> : <p className="hint">{window.desktop ? (session.listeningEnabled ? "Say Hey Nova, then speak English and pause. The mic button still works." : "Listening is off.") : "Commands run in the desktop window."}</p>}
-              {session.confirm ? (
-                <div className="segment">
-                  <button className="seg on" type="button" onClick={() => void session.allowPending()}>Allow</button>
-                  <button className="seg" type="button" onClick={() => void session.cancelPending()}>Cancel</button>
-                </div>
-              ) : null}
             </div>
             <div className="thread" aria-live="polite" ref={threadRef}>
-              {session.messages.length === 0 ? <p className="empty">No messages yet.</p> : session.messages.slice(-4).map((item) => (
+              {session.messages.length === 0 ? <p className="empty">No messages yet.</p> : session.messages.map((item) => (
                 <p key={item.id} className={item.role === "user" ? "bubble user" : "bubble"}>
                   <span>{item.text}</span>
                   <time>{item.at}</time>
@@ -182,9 +206,8 @@ export function App() {
 
         {session.screen === "history" && (
           <div className="page">
-            <h1>History</h1>
             <p className="muted">Saved by the local backend.</p>
-            <form className="composer" onSubmit={(event) => { event.preventDefault(); void session.searchHistory(); }}>
+            <form className="composer search" onSubmit={(event) => { event.preventDefault(); void session.searchHistory(); }}>
               <input aria-label="Search history" value={session.historyQuery} onChange={(event) => session.setHistoryQuery(event.target.value)} placeholder="Search conversations" />
               <button className="ghost" type="submit">Search</button>
             </form>
@@ -192,21 +215,24 @@ export function App() {
               <ul className="list">
                 {session.messages.map((item) => (
                   <li key={item.id}>
-                    <span className="who">{item.role}</span>
-                    <time>{item.at}</time>
+                    <div className="list-meta">
+                      <span className="who">{item.role}</span>
+                      <time>{item.at}</time>
+                    </div>
                     <p>{item.text}</p>
                   </li>
                 ))}
               </ul>
             )}
-            <button className="ghost" type="button" onClick={() => void session.refresh()}>Refresh</button>
-            <button className="ghost" type="button" onClick={() => void session.clearHistory()}>Clear history</button>
+            <div className="actions">
+              <button className="ghost" type="button" onClick={() => void session.refresh()}>Refresh</button>
+              <button className="ghost" type="button" onClick={() => void session.clearHistory()}>Clear history</button>
+            </div>
           </div>
         )}
 
         {session.screen === "settings" && (
           <div className="page">
-            <h1>Settings</h1>
             <p className="muted">Listening, startup, and reminders stay on this computer. Version 0.1.0. A newer Windows build is installed by running the new installer on this computer. The app does not download updates.</p>
             <div className="row">
               <div>
@@ -270,11 +296,11 @@ export function App() {
               </div>
               <div className="segment" role="group" aria-label="Language">
                 {(["auto", "en", "ur", "hi"] as const).map((item) => (
-                  <button key={item} type="button" className={session.language === item ? "seg on" : "seg"} onClick={() => void session.setLanguage(item)}>{item}</button>
+                  <button key={item} type="button" className={session.language === item ? "seg on" : "seg"} onClick={() => void session.setLanguage(item)}>{languageLabel[item]}</button>
                 ))}
               </div>
             </div>
-            <div className="row">
+            <div className="row stack">
               <div>
                 <strong>Memory</strong>
                 <p className="muted">Saved only after you allow it. Passwords are refused.</p>
@@ -287,12 +313,12 @@ export function App() {
                   </p>
                 ))}
               </div>
-              <form onSubmit={(event) => { event.preventDefault(); void session.addMemory(); }}>
+              <form className="inline" onSubmit={(event) => { event.preventDefault(); void session.addMemory(); }}>
                 <input aria-label="Memory" value={session.memoryDraft} onChange={(event) => session.setMemoryDraft(event.target.value)} placeholder="A personal fact" />
                 <button className="ghost" type="submit">Save</button>
               </form>
             </div>
-            <div className="row">
+            <div className="row stack">
               <div>
                 <strong>Notes</strong>
                 {session.notes.length === 0 ? <p className="muted">None yet.</p> : session.notes.map((row) => (
@@ -302,12 +328,12 @@ export function App() {
                   </p>
                 ))}
               </div>
-              <form onSubmit={(event) => { event.preventDefault(); void session.addNote(); }}>
+              <form className="inline" onSubmit={(event) => { event.preventDefault(); void session.addNote(); }}>
                 <input aria-label="Note" value={session.noteDraft} onChange={(event) => session.setNoteDraft(event.target.value)} placeholder="Write a note" />
                 <button className="ghost" type="submit">Add</button>
               </form>
             </div>
-            <div className="row">
+            <div className="row stack">
               <div>
                 <strong>Reminders</strong>
                 {session.reminders.length === 0 ? <p className="muted">None yet.</p> : session.reminders.map((row) => (
@@ -319,7 +345,7 @@ export function App() {
                   </p>
                 ))}
               </div>
-              <form onSubmit={(event) => { event.preventDefault(); void session.addReminder(); }}>
+              <form className="inline" onSubmit={(event) => { event.preventDefault(); void session.addReminder(); }}>
                 <input aria-label="Reminder" value={session.reminderTitle} onChange={(event) => session.setReminderTitle(event.target.value)} placeholder="Call the client" />
                 <button className="ghost" type="submit">Add</button>
               </form>

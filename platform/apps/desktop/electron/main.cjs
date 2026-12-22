@@ -385,11 +385,7 @@ async function runTurn(text) {
     openNamed: (name) => openByName(name, (file, args) => spawn(file, args, { shell: false, windowsHide: false })),
   });
   if (result && result.source === "command" && !result.saved) {
-    try {
-      await api.remember(text, result.say);
-    } catch {
-      // The reply is still shown if history is briefly offline.
-    }
+    void api.remember(text, result.say).catch(() => {});
   }
   return result;
 }
@@ -401,7 +397,7 @@ function createWindow() {
     minWidth: 420,
     minHeight: 640,
     frame: false,
-    backgroundColor: "#10120f",
+    backgroundColor: "#0c1010",
     icon,
     webPreferences: {
       contextIsolation: true,
@@ -523,6 +519,7 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   void api.warmHear();
+  void api.warmSpeak();
   startWake();
   if (process.env.VOICE_E2E === "1") {
     windowRef.webContents.once("did-finish-load", () => {

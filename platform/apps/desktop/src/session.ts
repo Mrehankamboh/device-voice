@@ -162,6 +162,10 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
   let heard = false;
   let silenceMs = 0;
   let elapsedMs = 0;
+  let warmMs = 0;
+  let quietMin = 1;
+  let noise = 0.006;
+  let floorReady = false;
   let finished = false;
   const done = new Promise<void>((resolve) => {
     const finish = () => {
@@ -180,13 +184,26 @@ async function recordWav(stop: AbortSignal): Promise<{ bytes: ArrayBuffer; heard
       const rms = Math.sqrt(energy / data.length);
       const frameMs = (data.length / context.sampleRate) * 1000;
       elapsedMs += frameMs;
-      if (rms > 0.008) {
+      warmMs += frameMs;
+      if (warmMs < 360) {
+        if (warmMs > 120) quietMin = Math.min(quietMin, rms);
+        return;
+      }
+      if (!floorReady) {
+        noise = Math.min(0.012, Math.max(0.002, quietMin < 1 ? quietMin : rms));
+        floorReady = true;
+      }
+      if (rms < noise) noise = Math.max(0.002, noise * 0.85 + rms * 0.15);
+      const gate = Math.max(0.016, noise * 2.4);
+      if (rms > gate) {
         heard = true;
         silenceMs = 0;
       } else if (heard) {
         silenceMs += frameMs;
+      } else {
+        noise = Math.min(0.012, noise * 0.98 + rms * 0.02);
       }
-      if ((heard && silenceMs > 420) || elapsedMs > 8000 || (!heard && elapsedMs > 2500)) finish();
+      if ((heard && silenceMs > 320) || elapsedMs > 8000 || (!heard && elapsedMs > 2200)) finish();
     };
   });
   source.connect(processor);
@@ -304,7 +321,7 @@ async function listenForWake(stop: AbortSignal, onClip: (bytes: ArrayBuffer) => 
     speechMs += frameMs;
     if (voice) quietMs = 0;
     else quietMs += frameMs;
-    if (quietMs < 520 && speechMs < 3600) return;
+    if (quietMs < 380 && speechMs < 3200) return;
     speaking = false;
     voicedMs = 0;
     const clip = pending;
@@ -411,7 +428,7 @@ async function captureWhileSpeaking(onBarge: () => void, stop: AbortSignal): Pro
         } else if (heard) {
           silenceMs += frameMs;
         }
-        if ((heard && silenceMs > 420) || elapsedMs > 10000) finish();
+        if ((heard && silenceMs > 320) || elapsedMs > 10000) finish();
       }
     };
   });
