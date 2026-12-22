@@ -44,8 +44,18 @@ const runtime = createRuntime({
   startLan: () => {
     const host = lanAddress();
     if (!host) return Promise.reject(new Error("no LAN address"));
-    lanPromise ??= listenForPhone(host, (req, res) => phoneHandler(req, res));
-    return lanPromise;
+    const started = (lanPromise ??= listenForPhone(host, (req, res) => phoneHandler(req, res)));
+    started.catch(() => {
+      if (lanPromise === started) lanPromise = null;
+    });
+    return started;
+  },
+  stopLan: async () => {
+    const current = lanPromise;
+    lanPromise = null;
+    if (!current) return;
+    const lan = await current.catch(() => null);
+    await lan?.close();
   },
 });
 phoneHandler = runtime.phone;

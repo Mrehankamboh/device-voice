@@ -20,20 +20,24 @@ let refreshToken = "";
 
 async function refresh() {
   if (!refreshToken) return false;
-  const response = await fetch(`${API}/auth/refresh`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!response.ok) {
-    token = "";
-    refreshToken = "";
+  try {
+    const response = await fetch(`${API}/auth/refresh`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    });
+    if (!response.ok) {
+      token = "";
+      refreshToken = "";
+      return false;
+    }
+    const body = await response.json();
+    token = body.token || "";
+    refreshToken = body.refreshToken || "";
+    return Boolean(token);
+  } catch {
     return false;
   }
-  const body = await response.json();
-  token = body.token || "";
-  refreshToken = body.refreshToken || "";
-  return Boolean(token);
 }
 
 async function request(path, options = {}, retry = true) {
@@ -46,11 +50,21 @@ async function request(path, options = {}, retry = true) {
     throw new Error("The local backend is not reachable.");
   }
   if (response.status === 401 && retry && path !== "/auth/refresh" && path !== "/auth/login") {
-    const signedIn = (await refresh()) || (await login().then(() => true).catch(() => false));
+    let signInError = null;
+    const signedIn = (await refresh()) || (await login().then(() => true).catch((error) => {
+      signInError = error;
+      return false;
+    }));
     if (signedIn) return request(path, options, false);
+    if (signInError) throw signInError;
   }
   const text = await response.text();
-  const body = text ? JSON.parse(text) : {};
+  let body = {};
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    body = { message: "The local backend sent a reply that could not be read." };
+  }
   if (!response.ok) {
     const error = new Error(body.message || "The local backend could not complete that request.");
     error.status = response.status;
@@ -59,12 +73,24 @@ async function request(path, options = {}, retry = true) {
   return body;
 }
 
+// The desktop window signs in to the local sample account (demo@voice.local).
 async function login() {
-  const body = await request("/auth/login", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "demo@voice.local", password: "demo" }),
-  });
+  let body;
+  try {
+    body = await request("/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "demo@voice.local", password: "demo" }),
+    });
+  } catch (error) {
+    token = "";
+    refreshToken = "";
+    if (String(error && error.message).includes("not reachable")) throw error;
+    const signIn = new Error("Signed out: the sample account demo@voice.local could not sign in. If it was deleted, run \"npm run seed -w @voice/backend\" from platform, then press Refresh.");
+    signIn.status = error && error.status;
+    throw signIn;
+  }
+  if (!body || !body.token) throw new Error("Signed out: the local backend did not return a session.");
   token = body.token;
   refreshToken = body.refreshToken || "";
   return body.user;
@@ -168,7 +194,11 @@ async function clearHistory() {
 }
 
 async function deleteAccount(password) {
-  return request("/users/me", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
+  const result = await request("/users/me", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
+  token = "";
+  refreshToken = "";
+  conversationId = "";
+  return result;
 }
 
 async function reminders() {
@@ -321,6 +351,14 @@ function windowsListen() {
     ...process.env,
     VOICE_COMMANDS: commands,
   }).finally(() => fs.rmSync(commands, { force: true }));
+}
+
+// Which engine hears speech (and Hey Nova): the local whisper server or CLI, else Windows.
+function hearEngine() {
+  const { bin, server, model } = localModelPaths();
+  if (model && server) return "whisper-server";
+  if (model && bin) return "whisper-cli";
+  return "windows";
 }
 
 function localModelPaths() {
@@ -556,9 +594,11 @@ function warmSpeak() {
       windowsHide: true,
     });
     speakChild = child;
+    child.stdin.on("error", () => {});
     let buf = "";
     const timer = setTimeout(() => {
       reject(new Error("Windows voice did not start."));
+      if (!child.killed) child.kill();
     }, 15000);
     child.stdout.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -575,9 +615,15 @@ function warmSpeak() {
       }
     });
     child.on("close", () => {
+      clearTimeout(timer);
+      if (speakChild !== child) return;
       speakChild = null;
       speakReady = null;
       while (speakWaiters.length) speakWaiters.shift()("ERR");
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      reject(new Error("Windows voice did not start."));
     });
     child.stderr.on("data", () => {});
   }).catch((error) => {
@@ -599,12 +645,30 @@ function windowsFemaleWav(text) {
     ]));
     try {
       const status = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Windows voice timed out.")), 20000);
-        speakWaiters.push((line) => {
+        const child = speakChild;
+        if (!child) {
+          reject(new Error("Windows voice is not running."));
+          return;
+        }
+        const waiter = (line) => {
           clearTimeout(timer);
           resolve(line);
-        });
-        speakChild.stdin.write(`${wav}\n${say}\n`);
+        };
+        const timer = setTimeout(() => {
+          // Drop this waiter and restart the voice process: a late "OK" from this request
+          // must not be paired with the next reply.
+          const index = speakWaiters.indexOf(waiter);
+          if (index >= 0) speakWaiters.splice(index, 1);
+          if (speakChild === child) {
+            speakChild = null;
+            speakReady = null;
+            while (speakWaiters.length) speakWaiters.shift()("ERR");
+          }
+          if (!child.killed) child.kill();
+          reject(new Error("Windows voice timed out."));
+        }, 20000);
+        speakWaiters.push(waiter);
+        child.stdin.write(`${wav}\n${say}\n`);
       });
       if (status !== "OK" || !fs.existsSync(wav)) throw new Error("Windows could not speak.");
       return fs.readFileSync(wav);
@@ -648,4 +712,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: hearSpeech, hearWake, warmHear, warmSpeak, cancelListen, speak, voiceStatus, me, API };
+module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: hearSpeech, hearWake, warmHear, warmSpeak, cancelListen, speak, voiceStatus, me, hearEngine, API };

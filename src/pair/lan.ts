@@ -11,14 +11,28 @@ import { powershellArgs } from "../speech.js";
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../scripts/make-cert.ps1");
 
-export function lanAddress(): string | null {
-  for (const entries of Object.values(os.networkInterfaces())) {
+const VIRTUAL_ADAPTER = /vethernet|wsl|virtualbox|vbox|vmware|hyper-v|docker|loopback|tailscale|zerotier|vpn|\btap\b|\btun\b/i;
+
+type Interfaces = Record<string, Array<{ address: string; family: string | number; internal: boolean }> | undefined>;
+
+// Pick the Wi-Fi/Ethernet address the phone can reach: a 192.168.x or 10.x address on a real adapter,
+// not a Hyper-V, WSL, VirtualBox, VMware, or VPN adapter. Falls back to the first external IPv4.
+export function lanAddress(interfaces: Interfaces = os.networkInterfaces() as Interfaces): string | null {
+  const found: Array<{ name: string; address: string }> = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
     for (const entry of entries ?? []) {
       const family = entry.family as string | number;
-      if ((family === "IPv4" || family === 4) && !entry.internal) return entry.address;
+      if ((family === "IPv4" || family === 4) && !entry.internal) found.push({ name, address: entry.address });
     }
   }
-  return null;
+  const real = found.filter((item) => !VIRTUAL_ADAPTER.test(item.name) && !item.address.startsWith("169.254."));
+  return (
+    real.find((item) => item.address.startsWith("192.168."))?.address ??
+    real.find((item) => item.address.startsWith("10."))?.address ??
+    real[0]?.address ??
+    found[0]?.address ??
+    null
+  );
 }
 
 export async function listenForPhone(
@@ -30,9 +44,17 @@ export async function listenForPhone(
   const pfxPath = path.join(dir, "voice.pfx");
   const cerPath = path.join(dir, "voice.cer");
   const password = randomBytes(24).toString("hex");
-  await runCert({ dns: bound, pfx: pfxPath, cer: cerPath, password });
-  const fingerprint = new X509Certificate(await fs.readFile(cerPath)).fingerprint256;
-  const server = https.createServer({ pfx: await fs.readFile(pfxPath), passphrase: password }, handler);
+  let fingerprint: string;
+  let pfx: Buffer;
+  try {
+    await runCert({ dns: bound, pfx: pfxPath, cer: cerPath, password });
+    fingerprint = new X509Certificate(await fs.readFile(cerPath)).fingerprint256;
+    pfx = await fs.readFile(pfxPath);
+  } finally {
+    // The key lives in memory from here on. Nothing stays in %TEMP%.
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+  const server = https.createServer({ pfx, passphrase: password }, handler);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, bound, () => resolve());
@@ -43,7 +65,11 @@ export async function listenForPhone(
     host: bound,
     port,
     fingerprint,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
   };
 }
 

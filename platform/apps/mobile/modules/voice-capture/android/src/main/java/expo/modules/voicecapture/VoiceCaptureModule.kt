@@ -23,11 +23,21 @@ class VoiceCaptureModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("VoiceCapture")
 
+    // Returns false instead of crashing when Android refuses the microphone service:
+    // no RECORD_AUDIO permission (SecurityException on Android 14+) or the app is in the background.
     Function("startForeground") { message: String ->
-      val context = appContext.reactContext ?: return@Function null
+      val context = appContext.reactContext ?: return@Function false
+      if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        return@Function false
+      }
       val intent = Intent(context, VoiceForegroundService::class.java)
       intent.putExtra("text", message)
-      if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+      try {
+        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+        true
+      } catch (_: Exception) {
+        false
+      }
     }
 
     Function("stopForeground") {
@@ -36,12 +46,22 @@ class VoiceCaptureModule : Module() {
       VoiceForegroundService.running = false
     }
 
+    // No local wake-word model ships with this build yet, so wake listening stays off.
     Function("wakeModelInstalled") {
       false
     }
 
     Function("stopRecording") {
       stop.set(true)
+    }
+
+    // Deletes a recording made by recordWav once it has been uploaded. Only files this module wrote are touched.
+    Function("deleteRecording") { path: String ->
+      val context = appContext.reactContext ?: return@Function false
+      val file = File(path)
+      val inCache = file.parentFile?.canonicalPath == context.cacheDir.canonicalPath
+      if (!inCache || !file.name.startsWith("speech-") || !file.name.endsWith(".wav")) return@Function false
+      file.delete()
     }
 
     AsyncFunction("requestPermission") { promise: Promise ->
@@ -89,7 +109,8 @@ class VoiceCaptureModule : Module() {
       recorder.release()
     }
     val context = appContext.reactContext ?: throw IllegalStateException("The app is not running.")
-    val file = File(context.cacheDir, "speech.wav")
+    // A new file per recording, so a second recording never overwrites one that is still uploading.
+    val file = File.createTempFile("speech-", ".wav", context.cacheDir)
     FileOutputStream(file).use { stream -> stream.write(wav(pcm.toByteArray(), rate)) }
     return file.absolutePath
   }

@@ -54,12 +54,36 @@ export function createSpeaker(spawnImpl?: (args: string[]) => SpeakHandle) {
   };
 }
 
-export function transcribeWav(wavPath: string): Promise<{ text: string } | { error: "recognizer_unavailable" }> {
+type TranscribeChild = {
+  stdout: NodeJS.ReadableStream & { setEncoding: (encoding: BufferEncoding) => unknown };
+  stderr: NodeJS.ReadableStream & { setEncoding: (encoding: BufferEncoding) => unknown };
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "exit", listener: (code: number | null) => void): unknown;
+  kill: () => unknown;
+};
+
+export const TRANSCRIBE_TIMEOUT_MS = 30_000;
+
+export function transcribeWav(
+  wavPath: string,
+  timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+  spawnImpl: (args: string[]) => TranscribeChild = (args) =>
+    spawn("powershell.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }),
+): Promise<{ text: string } | { error: "recognizer_unavailable" }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", powershellArgs(TRANSCRIBE_SCRIPT, [wavPath]), {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawnImpl(powershellArgs(TRANSCRIBE_SCRIPT, [wavPath]));
+    let settled = false;
+    const timer = setTimeout(() => {
+      settled = true;
+      child.kill();
+      reject(new Error("transcribe timeout"));
+    }, timeoutMs);
+    const finish = <T,>(fn: (value: T) => void, value: T) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -70,17 +94,17 @@ export function transcribeWav(wavPath: string): Promise<{ text: string } | { err
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.on("error", reject);
+    child.on("error", (error) => finish(reject, error));
     child.on("exit", (code) => {
       if (code === 3 || code === 2) {
-        resolve({ error: "recognizer_unavailable" });
+        finish(resolve, { error: "recognizer_unavailable" as const });
         return;
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim() || "transcribe failed"));
+        finish(reject, new Error(stderr.trim() || "transcribe failed"));
         return;
       }
-      resolve({ text: stdout.trim() });
+      finish(resolve, { text: stdout.trim() });
     });
   });
 }

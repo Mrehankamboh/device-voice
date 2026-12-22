@@ -1,4 +1,14 @@
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+
+export const PAIR_CODE_TTL_MS = 120_000;
+export const PAIR_MAX_MISSES = 5;
+export const DEVICE_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function sameCode(left: string, right: string): boolean {
+  const a = createHash("sha256").update(left).digest();
+  const b = createHash("sha256").update(right).digest();
+  return timingSafeEqual(a, b);
+}
 
 export class PairError extends Error {
   constructor(message: string) {
@@ -8,12 +18,15 @@ export class PairError extends Error {
 }
 
 export function createPairing(now: () => number = Date.now) {
-  let pending: { code: string; exp: number } | null = null;
-  const tokens = new Set<string>();
+  let pending: { code: string; exp: number; misses: number } | null = null;
+  const tokens = new Map<string, number>();
+  const purge = (at: number) => {
+    for (const [token, exp] of tokens) if (at > exp) tokens.delete(token);
+  };
   return {
     start(): string {
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-      pending = { code, exp: now() + 120_000 };
+      pending = { code, exp: now() + PAIR_CODE_TTL_MS, misses: 0 };
       return code;
     },
     redeem(code: string, at = now()): string {
@@ -22,17 +35,42 @@ export function createPairing(now: () => number = Date.now) {
         pending = null;
         throw new PairError("expired");
       }
-      if (code !== pending.code) throw new PairError("wrong code");
+      if (!sameCode(String(code), pending.code)) {
+        pending.misses += 1;
+        if (pending.misses >= PAIR_MAX_MISSES) {
+          pending = null;
+          throw new PairError("too many attempts");
+        }
+        throw new PairError("wrong code");
+      }
       pending = null;
       const token = randomBytes(32).toString("base64url");
-      tokens.add(token);
+      tokens.set(token, at + DEVICE_TOKEN_TTL_MS);
       return token;
     },
-    verify(token: string | undefined): boolean {
-      return Boolean(token && tokens.has(token));
+    verify(token: string | undefined, at = now()): boolean {
+      if (!token) return false;
+      const exp = tokens.get(token);
+      if (exp === undefined) return false;
+      if (at > exp) {
+        tokens.delete(token);
+        return false;
+      }
+      return true;
+    },
+    isPending(at = now()): boolean {
+      return Boolean(pending && at <= pending.exp);
+    },
+    devices(at = now()): number {
+      purge(at);
+      return tokens.size;
+    },
+    revokeAll(): void {
+      tokens.clear();
+      pending = null;
     },
     secrets(): string[] {
-      return [...tokens];
+      return [...tokens.keys()];
     },
   };
 }

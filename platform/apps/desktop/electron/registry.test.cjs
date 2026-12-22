@@ -26,7 +26,163 @@ test("shell commands and paths are refused", () => {
   assert.equal(plan("open cmd /c notepad").type, "refuse");
   assert.equal(plan("open C:\\Windows\\System32\\cmd.exe").type, "refuse");
   assert.equal(plan("open https://user:pass@example.com").type, "refuse");
-  assert.equal(plan("open powershell").type, "open-named");
+  // README: Command Prompt, PowerShell, and system tools are refused.
+  assert.equal(plan("open powershell").type, "refuse");
+});
+
+test("command prompt, powershell, terminals and system tools are refused by name and by target", async () => {
+  const { deniedName, deniedTarget, deniedAppId, namedTargetAllowed, checkFoundApp, openByName } = require("./registry.cjs");
+  for (const name of [
+    "command prompt", "cmd", "powershell", "windows powershell", "pwsh", "windows terminal", "terminal", "run",
+    "registry editor", "regedit", "task scheduler", "computer management", "services", "mmc", "group policy",
+    "windows script host", "wscript", "cscript", "bash", "wsl", "git bash", "developer command prompt for vs 2022",
+    "uninstall zoom",
+  ]) {
+    assert.equal(plan(`open ${name}`).type, "refuse", name);
+    assert.equal(deniedName(name), true, name);
+  }
+  for (const name of ["spotify", "microsoft edge", "calculator", "movies & tv", "runescape"]) assert.equal(deniedName(name), false, name);
+  assert.equal(deniedTarget("C:\\Windows\\System32\\cmd.exe"), true);
+  assert.equal(deniedTarget("%SystemRoot%\\system32\\WindowsPowerShell\\v1.0\\powershell.exe"), true);
+  assert.equal(deniedTarget("C:\\Windows\\system32\\services.msc"), true);
+  assert.equal(deniedTarget("C:\\Program Files\\Spotify\\Spotify.exe"), false);
+  assert.equal(deniedAppId("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), true);
+  assert.equal(deniedAppId("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe"), true);
+  assert.equal(deniedAppId("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), false);
+  const root = "C:\\Users\\Test\\Start Menu";
+  // A harmless-looking shortcut name whose resolved target is cmd.exe is still refused.
+  assert.deepEqual(checkFoundApp(`lnk|${root}\\Programs\\Tools.lnk|C:\\Windows\\System32\\cmd.exe`, "tools", [root]), { denied: true });
+  assert.deepEqual(checkFoundApp(`lnk|${root}\\Programs\\System Tools\\Command Prompt.lnk|`, "command", [root]), { denied: true });
+  assert.equal(checkFoundApp(`lnk|${root}\\Programs\\Spotify.lnk|C:\\Program Files\\Spotify\\Spotify.exe`, "spotify", [root]).args[0], `${root}\\Programs\\Spotify.lnk`);
+  assert.deepEqual(checkFoundApp("app|Microsoft.WindowsTerminal_8wekyb3d8bbwe!App|Terminal", "term"), { denied: true });
+  assert.equal(namedTargetAllowed(`${root}\\Programs\\Spotify.lnk`, [root]), true);
+  assert.equal(namedTargetAllowed(`${root}\\Programs\\Windows PowerShell.lnk`, [root]), false);
+  assert.equal(namedTargetAllowed("shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", [root]), true);
+  assert.equal(namedTargetAllowed("shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", [root]), false);
+  const spawned = [];
+  const said = await openByName("power", (file, args) => spawned.push([file, args]), () => true, async () => ({ denied: true }));
+  assert.match(said, /not opened by voice/);
+  assert.equal(spawned.length, 0);
+});
+
+test("guessed web addresses open only after confirmation", async () => {
+  const { siteFor, guessSite, openByName, knownSiteUrl } = require("./registry.cjs");
+  assert.equal(siteFor("paypa1"), "");
+  assert.equal(guessSite("paypa1"), "https://paypa1.com/");
+  assert.equal(guessSite("chatgpt"), "");
+  assert.equal(knownSiteUrl("https://chatgpt.com/"), true);
+  assert.equal(knownSiteUrl("https://paypa1.com/"), false);
+  const spawned = [];
+  const spawnImpl = (file, args) => spawned.push([file, args]);
+  const noApp = async () => null;
+  const asked = [];
+  const refused = await openByName("paypa1", spawnImpl, (action) => { asked.push(action); return false; }, noApp);
+  assert.equal(refused, "Cancelled.");
+  assert.equal(spawned.length, 0);
+  assert.equal(asked[0].url, "https://paypa1.com/");
+  assert.equal(await openByName("paypa1", spawnImpl, undefined, noApp), "Cancelled.");
+  assert.equal(spawned.length, 0);
+  assert.equal(await openByName("paypa1", spawnImpl, async () => true, noApp), "Opened paypa1.com.");
+  assert.deepEqual(spawned[0], ["C:\\Windows\\explorer.exe", ["https://paypa1.com/"]]);
+  const known = [];
+  assert.equal(await openByName("chatgpt", (file, args) => known.push(args[0]), () => { throw new Error("known sites do not ask"); }, noApp), "Opened chatgpt.");
+  assert.deepEqual(known, ["https://chatgpt.com/"]);
+});
+
+test("questions and requests for later are not calls", () => {
+  const contacts = [{ name: "Sara", phone: "0300 555 6677" }];
+  for (const text of [
+    "who did I call yesterday",
+    "what is the phone number of pizza hut",
+    "can you call me later",
+    "call me back",
+    "call me",
+    "how do I call sara",
+    "did sara call",
+    "when did sara call",
+    "why did you call",
+    "call sara tomorrow",
+  ]) {
+    const action = plan(text, new Date(), { contacts, phoneCalls: false });
+    assert.equal(action.call, undefined, text);
+    assert.notEqual(action.type, "whatsapp-search", text);
+    assert.notEqual(action.type, "whatsapp-number", text);
+    assert.notEqual(action.type, "open-link", text);
+  }
+  for (const text of ["call sara", "phone sara", "dial sara", "ring sara", "video call sara", "can you call sara", "sara ko call karo", "sara ko phone kar do", "make a call to sara"]) {
+    const action = plan(text, new Date(), { contacts, phoneCalls: false });
+    assert.equal(action.type, "whatsapp-number", text);
+    assert.equal(action.phone, "923005556677", text);
+    assert.equal(action.call, true, text);
+  }
+});
+
+test("saved contacts match exactly or by whole word and ask when ambiguous", () => {
+  const { resolvePerson } = require("./registry.cjs");
+  const contacts = [
+    { name: "Natalia", phone: "0300 111 0001" },
+    { name: "Ali Khan", phone: "0300 111 0002" },
+    { name: "Ali Raza", phone: "0300 111 0003" },
+    { name: "Arham", phone: "0300 111 0004" },
+  ];
+  assert.equal(resolvePerson("natalia", contacts).phone, "923001110001");
+  assert.equal(resolvePerson("khan", contacts).label, "Ali Khan");
+  assert.equal(resolvePerson("ali raza", contacts).phone, "923001110003");
+  // Never a substring of another word.
+  assert.equal(resolvePerson("tali", contacts).phone, "");
+  assert.equal(resolvePerson("arh", contacts).phone, "");
+  const ali = resolvePerson("ali", contacts);
+  assert.equal(ali.phone, "");
+  assert.deepEqual(ali.choices, ["Ali Khan", "Ali Raza"]);
+  const ask = plan("call ali", new Date(), { contacts, phoneCalls: false });
+  assert.equal(ask.type, "say");
+  assert.match(ask.say, /More than one contact matches "ali": Ali Khan, Ali Raza\. Say the full name\./);
+  assert.equal(plan('message ali "hi" on whatsapp', new Date(), { contacts }).type, "say");
+  assert.equal(plan("open whatsapp chat with ali", new Date(), { contacts }).type, "say");
+  // Only Natalia is saved: "Ali" must not reach her.
+  const lone = plan("call ali", new Date(), { contacts: [{ name: "Natalia", phone: "0300 111 0001" }], phoneCalls: false });
+  assert.equal(lone.type, "whatsapp-search");
+  assert.equal(lone.who, "ali");
+});
+
+test("WhatsApp calls and messages ask first and do nothing on no", async () => {
+  const contacts = [{ name: "Ali", phone: "0300 111 2233" }];
+  const message = plan('message Arham "Hello" on whatsapp', new Date(), { contacts: [] });
+  assert.equal(message.sensitive, true);
+  assert.equal(message.prompt, 'Send "Hello" to Arham?');
+  const call = plan("call ali on whatsapp", new Date(), { contacts, phoneCalls: true });
+  assert.equal(call.sensitive, true);
+  assert.equal(call.prompt, "Call Ali?");
+  assert.equal(plan("call sara", new Date(), { contacts }).prompt, "Call sara?");
+  assert.equal(plan("call 03001112233", new Date(), { contacts: [], phoneCalls: true }).sensitive, true);
+  // Opening a chat (nothing sent) does not ask.
+  assert.equal(plan("open whatsapp chat with arham", new Date(), { contacts: [] }).sensitive, undefined);
+  for (const text of ['message Arham "Hello" on whatsapp', "call ali on whatsapp", "call ali", "call arham", "call 03001112233"]) {
+    const prompts = [];
+    const result = await run(text, {
+      contacts,
+      phoneCalls: true,
+      confirm: (action) => { prompts.push(action.prompt); return false; },
+      searchWhatsapp: () => { throw new Error("nothing may be sent or called after no"); },
+      spawn: () => { throw new Error("nothing may be dialed after no"); },
+    });
+    assert.equal(result.say, "Cancelled.", text);
+    assert.equal(prompts.length, 1, text);
+  }
+  // With no confirm handler at all, nothing is sent.
+  const silent = await run('message Arham "Hello" on whatsapp', {
+    contacts: [],
+    searchWhatsapp: () => { throw new Error("must not send without confirm"); },
+  });
+  assert.equal(silent.say, "Cancelled.");
+});
+
+test("WhatsApp automation results explain ambiguous and mismatched chats", () => {
+  const { whatsappResult } = require("./registry.cjs");
+  assert.equal(whatsappResult(8, "Ali", { text: "hi" }), "More than one chat matches 'Ali' — say the full name.");
+  assert.match(whatsappResult(9, "Ali", { text: "hi" }), /not named Ali, so nothing was sent/);
+  assert.match(whatsappResult(9, "Ali", { call: true }), /nothing was called/);
+  assert.equal(whatsappResult(0, "Ali", { text: "hi" }), 'Sent "hi" to Ali on WhatsApp.');
 });
 
 test("installed apps open by name and shortcuts stay in the Start menu", async () => {
@@ -110,6 +266,7 @@ test("calls and WhatsApp chats use a saved number and never a shell", async () =
   const opened = await run("call ali on whatsapp", {
     contacts,
     phoneCalls: true,
+    confirm: () => true,
     searchWhatsapp: (who) => {
       calls.push(who);
       return "Calling 923001112233 on WhatsApp.";
@@ -132,6 +289,7 @@ test("calls and WhatsApp chats use a saved number and never a shell", async () =
   const sent = [];
   const wrote = await run('message Arham "Hello" on whatsapp', {
     contacts: [],
+    confirm: (action) => action.prompt === 'Send "Hello" to Arham?',
     searchWhatsapp: (who, options) => {
       sent.push([who, options.text]);
       return 'Sent "Hello" to Arham on WhatsApp.';

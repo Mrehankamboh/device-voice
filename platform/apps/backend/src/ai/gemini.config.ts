@@ -22,6 +22,19 @@ export const MISSING_KEY_MESSAGE =
 
 export const PAID_MODEL_MESSAGE = "That model is not on the free tier. This app will not call it.";
 
+export const FAILED_MESSAGE = "Gemini could not answer on the free tier.";
+
+export const TIMEOUT_MESSAGE = "Gemini took too long to answer. Try again in a moment.";
+
+/** One full answer. */
+export const GEMINI_TIMEOUT_MS = 20_000;
+/** A streamed answer, from the request until the last token. */
+export const GEMINI_STREAM_TIMEOUT_MS = 45_000;
+/** The optional local model (Ollama and similar) can be slow on a laptop CPU. */
+export const LOCAL_AI_TIMEOUT_MS = 30_000;
+
+export const LOCAL_TIMEOUT_MESSAGE = "The local model on this computer took too long to answer.";
+
 export function assertFreeModel(model: string): FreeModel {
   const id = model.trim();
   const lower = id.toLowerCase();

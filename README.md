@@ -13,7 +13,9 @@ Node.js 20 or newer is required. Install the free LTS from [nodejs.org](https://
 
 ## Windows Voice
 
-This is the assistant that opens in Microsoft Edge. Speech and commands run on the PC. The page is served only on `127.0.0.1`.
+This is the assistant that opens in Microsoft Edge. Commands run on the PC. The page is served only on `127.0.0.1`.
+
+Speech recognition in the window uses Edge's built-in recognizer when it is available, and Edge sends that audio to Microsoft's online speech service. Without it, the page records a clip and the PC transcribes it with Windows' offline dictation (`scripts/transcribe.ps1`), which is less accurate. Spoken replies use the Windows voice on this PC.
 
 ```bat
 Voice.cmd
@@ -36,8 +38,8 @@ English, Roman Urdu, and Urdu script all reach the same parser. A known sentence
 - Open Notepad, Calculator, Chrome, Edge, Settings, File Explorer, Google, Maps, Gmail, YouTube, Spotify, or WhatsApp Web
 - Play, skip, or change a YouTube song
 - Raise or lower the volume
-- Open a named WhatsApp chat, or send a WhatsApp message to a saved contact
-- Call a saved contact or a spoken number
+- Open a named WhatsApp chat, or send a WhatsApp message to a saved contact. Voice reads the message and the contact back and sends only after you say yes (yes, haan, or ji haan) within 60 seconds
+- Call a saved contact or a spoken number. An exact name or a spoken number dials and says who it is calling. A partial name asks first, and when two contacts match, Voice asks which one
 
 Contacts come from `contacts.json` in this folder, or from Windows Contacts. Copy `contacts.example.json` to `contacts.json` and put real names there. `contacts.json` is gitignored.
 
@@ -47,11 +49,13 @@ Contacts come from `contacts.json` in this folder, or from Windows Contacts. Cop
 
 ### Phone APK
 
-`android/Voice.apk` is the matching phone app, package `com.devicevoice.client`. Install that file on the phone. It does not need a pairing step with the PC. It is not the newer platform app below.
+`Voice.apk` in this folder is the matching phone app, package `com.devicevoice.client`. Install that file on the phone. It does not need a pairing step with the PC. It is not the newer platform app below.
+
+The source is in `android/`. Build a new debug APK from that folder with Gradle 8.11 and JDK 17 (`gradle assembleDebug`). It is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Changes in `android/` reach the phone only after you build and install a new APK.
 
 ### Boundaries
 
-The Windows process does not run a general shell. It does not type into password fields. Web lookups are limited to YouTube, wttr.in, DuckDuckGo, and Wikipedia. Tests in this repo must not place a live call.
+The Windows process does not run a general shell. Command Prompt, PowerShell, Windows Terminal, Run, Registry Editor, other system tools, and Uninstall shortcuts are refused by name and by shortcut target. Sites outside the known list ask before opening, and IP addresses are refused. It does not type into password fields. The page answers only requests addressed to `127.0.0.1` or `localhost` on its own port, from its own page. Web lookups are limited to YouTube, wttr.in, DuckDuckGo, and Wikipedia. Tests in this repo must not place a live call.
 
 ```bat
 npm test
@@ -72,7 +76,7 @@ npm install
 copy apps\backend\.env.example apps\backend\.env
 ```
 
-Edit `apps\backend\.env`. Set `SESSION_SECRET` to a random string of at least 16 characters. Leave `GEMINI_API_KEY` empty. Do not point `DATABASE_URL` at a hosted database. Do not commit `.env`.
+Edit `apps\backend\.env`. Set `SESSION_SECRET` to a random string of at least 32 characters, for example the output of `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. The API refuses to start with the example value or a shorter secret. Leave `GEMINI_API_KEY` empty. Do not point `DATABASE_URL` at a hosted database. Do not commit `.env`.
 
 Start the database, apply the schema, and create the sample account:
 
@@ -114,7 +118,7 @@ These run on this PC:
 - Language setting: English, Urdu, or Hindi
 - Open Notepad, Calculator, Explorer, or Settings. Settings asks you to confirm. Command Prompt, PowerShell, and arbitrary paths are refused
 - Open an allowlisted site. An unknown address asks you to confirm
-- A short web answer from DuckDuckGo’s instant-answer API
+- A short web answer from DuckDuckGo or Wikipedia, weather, or news. With **Share questions** off, a question goes to those sites only when you plainly ask for a lookup ("look up …", "search for …", weather, news)
 
 General chat needs `GEMINI_API_KEY` in the backend `.env`. Sharing questions with Gemini stays off until you turn on **Share questions** in settings. Free-tier Gemini may use prompts to improve Google’s products. If the free daily quota is used up, the app says so and does not try a paid model.
 
@@ -152,7 +156,7 @@ npm run web -w @voice/mobile
 
 That opens `http://127.0.0.1:8081`. It is a preview, not an installed phone app.
 
-An Android debug APK for this package was not built. This PC has no JDK, Android SDK, or `adb`. An iOS build needs a Mac and Xcode. App Store, TestFlight, and a year-long device install need the Apple Developer Program, which costs money and was not used. The microphone on iOS works only while the app is open.
+An Android APK for this package has not been built. It needs an Expo prebuild first. An iOS build needs a Mac and Xcode. App Store, TestFlight, and a year-long device install need the Apple Developer Program, which costs money and was not used. The microphone on iOS works only while the app is open.
 
 ### Checks
 
@@ -162,9 +166,11 @@ From `platform`:
 npm run typecheck
 npm run test:unit -w @voice/backend
 npm test -w @voice/mobile
+node --test apps/desktop/electron/registry.test.cjs
+npm run test:e2e -w @voice/backend
 ```
 
-`npm run test:e2e -w @voice/backend` needs the API and database running. The longer live checks are `apps/backend/test/phase7.live.ts` and `apps/backend/test/security.live.ts`. Do not hammer login. Auth routes allow 8 requests per minute per address.
+`test:e2e` starts its own throwaway database on port 5434 and API on 3041, so it does not touch your data. `npm run test:api -w @voice/mobile` checks the phone API against a running backend (`VOICE_API` sets its address). The longer live checks are `apps/backend/test/phase7.live.ts` and `apps/backend/test/security.live.ts`. Do not hammer login. Auth routes allow 8 requests per minute per account, and 60 per minute from one address.
 
 ## Layout
 
@@ -187,7 +193,8 @@ device-voice/
 
 - Both apps talk to loopback, or to a phone you already installed, not to a public host in this setup.
 - Passwords are scrypt hashes. Sessions are short-lived access tokens plus rotating refresh tokens.
-- Rate limits sit on the API. Auth is tighter than the other routes.
+- Rate limits sit on the API, per account and per address. Auth is tighter than the other routes.
+- The API answers only requests addressed to `127.0.0.1`, `localhost`, or `10.0.2.2` (Android emulator) on its port.
 - Browser origins are the local desktop and preview ports. Extra origins in `CORS_ORIGINS` must be `https://`.
 - Sensitive actions ask for confirmation. Cancel is the default.
 - Deleting the account removes that user’s rows. Clearing history removes conversations.
@@ -200,9 +207,11 @@ This is a local build, not a production release.
 
 - No public URL. A store build of the new phone app would need an HTTPS API, and none was added.
 - No automatic updates, and the Windows installer is unsigned.
-- whisper.cpp, Piper, and openWakeWord are not installed.
+- whisper.cpp, Piper, and openWakeWord are optional and are not installed by setup.
 - General chat stays unavailable until a free-tier Gemini key is in the backend `.env`.
-- The new Android APK and the iOS app were not compiled or installed from this PC.
+- The new Expo phone app and the iOS app were not compiled or installed from this PC.
+- The API listens on `127.0.0.1` only, so a physical phone cannot reach it over Wi-Fi. The Android emulator reaches it at `10.0.2.2`.
+- The Electron version (^33) is past its support window and should be upgraded.
 - Spoken replies on this PC use the English Windows voices that are installed here.
 
 The run that produced those results is written up in [docs/phase-7.md](docs/phase-7.md). The layout decision is in [docs/phase-0-architecture.md](docs/phase-0-architecture.md). Phone limits are in [docs/phase-4-mobile.md](docs/phase-4-mobile.md).

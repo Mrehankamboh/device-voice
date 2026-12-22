@@ -29,3 +29,29 @@ export function sessionOk(cookieHeader: string | undefined, token: string): bool
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
 }
+
+// DNS rebinding guard: the page and API answer only to the loopback names they are served on.
+export function hostAllowed(host: string | undefined, port: number | undefined): boolean {
+  if (!host || !port) return false;
+  const value = host.trim().toLowerCase();
+  return value === `127.0.0.1:${port}` || value === `localhost:${port}`;
+}
+
+// A POST from the page carries its own origin, or none (older clients). Any other origin is refused.
+export function originAllowed(origin: string | undefined, port: number | undefined): boolean {
+  if (origin === undefined) return true;
+  if (!port) return false;
+  const value = origin.trim().toLowerCase();
+  return value === `http://127.0.0.1:${port}` || value === `http://localhost:${port}`;
+}
+
+// Fetch metadata: a browser marks cross-site requests even when Origin is stripped.
+export function fetchSiteAllowed(site: string | string[] | undefined): boolean {
+  if (site === undefined) return true;
+  return site === "same-origin" || site === "none";
+}
+
+export function contentTypeIs(header: string | undefined, type: string): boolean {
+  if (!header) return false;
+  return header.split(";")[0].trim().toLowerCase() === type;
+}

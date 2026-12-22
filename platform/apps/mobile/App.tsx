@@ -1,10 +1,31 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import type { Screen } from "@voice/shared-types";
+import type { AssistantState, Screen } from "@voice/shared-types";
 import { barHeights, connectionLabel, micLabel, palette, stateLabel, type } from "@voice/shared-utils";
 import { usePhoneSession } from "./session";
 
 const screens: Screen[] = ["assistant", "history", "settings", "profile"];
+
+/**
+ * The sound meter animates on its own timer, and only while Voice is listening, thinking or speaking,
+ * so the rest of the app does not re-render every frame.
+ */
+function Wave({ state, color }: { state: AssistantState; color: string }) {
+  const [tick, setTick] = useState(0);
+  const moving = state === "listening" || state === "processing" || state === "speaking";
+  useEffect(() => {
+    if (!moving) return;
+    const timer = setInterval(() => setTick((value) => value + 1), 140);
+    return () => clearInterval(timer);
+  }, [moving]);
+  return (
+    <View style={styles.wave}>
+      {barHeights(state, tick).map((height, index) => (
+        <View key={index} style={[styles.bar, { backgroundColor: color, height: 6 + height * 22 }]} />
+      ))}
+    </View>
+  );
+}
 
 export function App() {
   const session = usePhoneSession();
@@ -12,7 +33,6 @@ export function App() {
   const openShortcut = useRef(session.openFromShortcut);
   openShortcut.current = session.openFromShortcut;
   const busy = session.state === "listening" || session.state === "processing" || session.state === "speaking";
-  const bars = barHeights(session.state, session.tick);
   const core = session.state === "error" ? colors.danger : session.state === "interrupted" ? colors.warn : colors.accent;
 
   useEffect(() => {
@@ -55,11 +75,7 @@ export function App() {
             <View style={[styles.orb, { borderColor: colors.line }]}>
               <View style={[styles.core, { backgroundColor: core, transform: [{ scale: busy ? 0.92 : 1 }] }]} />
             </View>
-            <View style={styles.wave}>
-              {bars.map((height, index) => (
-                <View key={index} style={[styles.bar, { backgroundColor: colors.text, height: 6 + height * 22 }]} />
-              ))}
-            </View>
+            <Wave state={session.state} color={colors.text} />
             <Text style={[styles.state, { color: colors.muted }]}>{stateLabel[session.state]}</Text>
             {session.recording ? <Text style={{ color: colors.danger, textAlign: "center" }}>Microphone is recording</Text> : null}
             <Pressable accessibilityLabel={busy ? "Stop" : "Microphone"} style={[styles.mic, { backgroundColor: busy ? colors.surface : colors.accent, borderColor: colors.line }]} onPress={() => void session.onMic()}>
@@ -104,6 +120,7 @@ export function App() {
             {session.opened ? session.opened.messages.map((message) => (
               <Text key={message.id} style={{ color: colors.text }}>{message.role}: {message.text}</Text>
             )) : null}
+            {session.notice ? <Text style={{ color: colors.danger }}>{session.notice}</Text> : null}
           </View>
         )}
         {session.user && session.screen === "settings" && (
@@ -117,10 +134,13 @@ export function App() {
             <Pressable style={[styles.send, { backgroundColor: colors.surface, borderColor: colors.line, borderWidth: 1 }]} onPress={() => session.setListeningEnabled(!session.listeningEnabled)}>
               <Text style={{ color: colors.text }}>{session.listeningEnabled ? "Stop listening" : "Start listening"}</Text>
             </Pressable>
-            {session.platform === "android" ? (
+            {session.platform === "android" && session.wakeModelInstalled ? (
               <Pressable style={[styles.send, { backgroundColor: colors.surface, borderColor: colors.line, borderWidth: 1 }]} onPress={() => void session.setBackground(!session.foregroundService)}>
                 <Text style={{ color: colors.text }}>{session.foregroundService ? "Stop background listening" : "Allow background listening"}</Text>
               </Pressable>
+            ) : null}
+            {session.platform === "android" && !session.wakeModelInstalled ? (
+              <Text style={{ color: colors.muted }}>Background listening is off in this build: it needs a local wake-word model, and none is installed. The Mic button works while Voice is open.</Text>
             ) : null}
             {session.platform === "ios" ? <Text style={{ color: colors.muted }}>iOS uses the microphone only while Voice is open. A Shortcut named Ask Voice can open the app. It cannot listen in the background.</Text> : null}
             {session.platform === "web" ? <Text style={{ color: colors.muted }}>This browser is a preview. Android can listen with a visible notification. iOS listens only while the app is open.</Text> : null}
@@ -181,6 +201,7 @@ export function App() {
             <Pressable style={[styles.send, { backgroundColor: colors.bg, borderColor: colors.line, borderWidth: 1 }]} onPress={() => void session.signOut()}>
               <Text style={{ color: colors.text }}>Sign out</Text>
             </Pressable>
+            {session.notice ? <Text style={{ color: colors.danger }}>{session.notice}</Text> : null}
           </View>
         )}
       </ScrollView>

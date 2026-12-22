@@ -1,8 +1,9 @@
 import { Body, Controller, Delete, Get, Module, Param, Post, Query } from "@nestjs/common";
 import { IsOptional, IsString, MaxLength, MinLength } from "class-validator";
-import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import { ApiBearerAuth, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
+import { pageArgs } from "../common/pagination";
 import { PrismaService } from "../prisma/prisma.service";
 
 class NoteDto {
@@ -29,15 +30,19 @@ class HistoryController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthUser, @Query("q") q?: string) {
+  @ApiQuery({ name: "q", required: false })
+  @ApiQuery({ name: "limit", required: false, description: "Page size, 1 to 100. Leave out for every conversation." })
+  @ApiQuery({ name: "cursor", required: false, description: "Id of the last conversation of the previous page." })
+  list(@CurrentUser() user: AuthUser, @Query("q") q?: string, @Query("limit") limit?: string, @Query("cursor") cursor?: string) {
     const query = (q || "").trim().slice(0, 80);
     return this.prisma.conversation.findMany({
       where: {
         userId: user.id,
         ...(query ? { OR: [{ title: { contains: query, mode: "insensitive" } }, { messages: { some: { text: { contains: query, mode: "insensitive" } } } }] } : {}),
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       include: { messages: { orderBy: { createdAt: "desc" }, take: 1 } },
+      ...pageArgs({ limit, cursor }),
     });
   }
 

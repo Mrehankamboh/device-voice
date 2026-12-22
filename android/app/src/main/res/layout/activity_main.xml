@@ -58,6 +58,15 @@
     </LinearLayout>
 
     <Button
+        android:id="@+id/wake"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:backgroundTint="#1c2118"
+        android:text="Turn off Hey Nova"
+        android:textColor="#f3f6ee" />
+
+    <Button
         android:id="@+id/talk"
         android:layout_width="72dp"
         android:layout_height="72dp"

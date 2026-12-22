@@ -6,7 +6,7 @@ import type { AuthUser } from "../auth/token";
 import { ToolsModule } from "../tools/tools.module";
 import { AiService } from "./ai.service";
 
-class TurnDto {
+export class TurnDto {
   @IsString()
   @MinLength(1)
   @MaxLength(400)
@@ -14,7 +14,14 @@ class TurnDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
   conversationId?: string;
+
+  /** Optional: the confirm.id from the turn that asked "Allow this action?". Sent with "yes" or "no". */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  confirmId?: string;
 }
 
 @ApiTags("ai")
@@ -25,7 +32,7 @@ export class AiController {
 
   @Post("turn")
   turn(@CurrentUser() user: AuthUser, @Body() body: TurnDto) {
-    return this.ai.turn(user.id, body.text, body.conversationId);
+    return this.ai.turn(user.id, body.text, body.conversationId, { channel: user.sid, confirmId: body.confirmId });
   }
 
   @Post("stream")
@@ -33,7 +40,7 @@ export class AiController {
     response.setHeader("content-type", "text/event-stream");
     response.setHeader("cache-control", "no-cache");
     try {
-      for await (const event of this.ai.streamTurn(user.id, body.text, body.conversationId)) {
+      for await (const event of this.ai.streamTurn(user.id, body.text, body.conversationId, { channel: user.sid, confirmId: body.confirmId })) {
         response.write(`data: ${JSON.stringify(event)}\n\n`);
       }
     } catch {

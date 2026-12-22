@@ -60,6 +60,33 @@ export function assertApiBase(url: string, mode: ApiMode): string {
   throw new Error("Development can use http://127.0.0.1:3040 or the Android emulator address http://10.0.2.2:3040.");
 }
 
+/**
+ * An error from the backend. `status` is the HTTP status, or 0 when the backend could not be reached.
+ * `sessionEnded` is true only when the access token was refused and no refresh could replace it,
+ * so a 401 for a wrong password (for example when deleting the account) does not sign the user out.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly sessionEnded: boolean;
+
+  constructor(message: string, status: number, sessionEnded = false) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.sessionEnded = sessionEnded;
+  }
+}
+
+/** The session is no longer valid: the access token was refused and could not be refreshed. */
+export function isAuthError(error: unknown): boolean {
+  return error instanceof ApiError && error.sessionEnded;
+}
+
+/** The backend could not be reached at all (no network, or it is not running). */
+export function isOfflineError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 0;
+}
+
 function errorMessage(body: { message?: unknown }, fallback: string): string {
   if (typeof body.message === "string" && body.message.trim()) return body.message;
   if (Array.isArray(body.message)) return body.message.map(String).join(" ");
@@ -76,24 +103,35 @@ export function createApi(base: string, mode: ApiMode) {
     persist(token, refreshToken);
   }
 
+  /**
+   * Trades the refresh token for a new access token. Tokens are cleared only when the backend
+   * says the refresh token is invalid (400, 401 or 403). A network failure or a server error keeps them.
+   */
   async function refreshSession(): Promise<boolean> {
     if (!refreshToken) return false;
-    const response = await fetch(`${origin}/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    if (!response.ok) {
+    let response: Response;
+    try {
+      response = await fetch(`${origin}/auth/refresh`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+    } catch {
+      throw new ApiError("The local backend is not reachable.", 0);
+    }
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
       token = "";
       refreshToken = "";
       remember();
       return false;
     }
+    if (!response.ok) throw new ApiError("The local backend could not refresh the session.", response.status);
     const body = await response.json() as { token?: string; refreshToken?: string };
-    token = body.token || "";
-    refreshToken = body.refreshToken || "";
+    if (!body.token) return false;
+    token = body.token;
+    refreshToken = body.refreshToken || refreshToken;
     remember();
-    return Boolean(token);
+    return true;
   }
 
   async function request(path: string, options: RequestInit = {}, fallback = "The local backend could not complete that request.", retry = true) {
@@ -103,13 +141,27 @@ export function createApi(base: string, mode: ApiMode) {
     try {
       response = await fetch(`${origin}${path}`, { ...options, headers });
     } catch {
-      throw new Error("The local backend is not reachable.");
+      throw new ApiError("The local backend is not reachable.", 0);
     }
-    if (response.status === 401 && retry && path !== "/auth/refresh" && await refreshSession()) return request(path, options, fallback, false);
+    let sessionEnded = false;
+    if (response.status === 401 && retry && !path.startsWith("/auth/")) {
+      if (await refreshSession()) return request(path, options, fallback, false);
+      sessionEnded = true;
+    }
     const text = await response.text();
     const isJson = (response.headers.get("content-type") || "").includes("json") || text.startsWith("{") || text.startsWith("[");
-    const body = text && isJson ? JSON.parse(text) as { message?: unknown } : text;
-    if (!response.ok) throw new Error(errorMessage(typeof body === "string" ? {} : body, fallback));
+    let body: unknown = text;
+    if (text && isJson) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text;
+      }
+    }
+    if (!response.ok) {
+      const detail = body && typeof body === "object" ? body as { message?: unknown } : {};
+      throw new ApiError(errorMessage(detail, fallback), response.status, sessionEnded);
+    }
     return body;
   }
 
@@ -262,12 +314,17 @@ export function createApi(base: string, mode: ApiMode) {
     },
     async speak(text: string): Promise<{ engine: "piper"; audio: ArrayBuffer } | { engine: "device"; text: string; detail: string }> {
       const headers = new Headers({ authorization: `Bearer ${token}`, "content-type": "application/json" });
-      const response = await fetch(`${origin}/voice/speak`, { method: "POST", headers, body: JSON.stringify({ text }) });
+      let response: Response;
+      try {
+        response = await fetch(`${origin}/voice/speak`, { method: "POST", headers, body: JSON.stringify({ text }) });
+      } catch {
+        throw new ApiError("The local backend is not reachable.", 0);
+      }
       if (response.status === 503) {
         const body = await response.json() as { message?: string };
         return { engine: "device", text, detail: body.message || "Piper is not installed. This phone will speak the reply." };
       }
-      if (!response.ok) throw new Error("Piper could not speak that reply.");
+      if (!response.ok) throw new ApiError("Piper could not speak that reply.", response.status);
       return { engine: "piper", audio: await response.arrayBuffer() };
     },
     interrupt() {

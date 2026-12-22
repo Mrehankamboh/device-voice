@@ -6,20 +6,41 @@ import { fileURLToPath } from "node:url";
 import type { VoiceConfig } from "./config.js";
 import { createHistory } from "./history.js";
 import { factLine, playLine, weatherLine } from "./lookup.js";
-import { cleanHeard, localAction } from "./local.js";
-import { findContact, loadContacts, normalizePhone, whatsAppUrl } from "./reach.js";
+import { cleanHeard, confirmAnswer, localAction } from "./local.js";
+import { loadContacts, matchContact, normalizePhone, whatsAppUrl, whichOne, type Contact } from "./reach.js";
 import { ConfigError, UpstreamError, chatComplete, type ChatResult } from "./llm.js";
-import { createPairing } from "./pair/store.js";
+import { PAIR_CODE_TTL_MS, createPairing } from "./pair/store.js";
 import { bearerToken, phoneResponse } from "./pair/http.js";
 import type { PhoneClient } from "./phone/actions.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
 import { requestedDevice, toolDefinitions } from "./planner.js";
 import { redactSecrets } from "./redact.js";
-import { createSessionToken, sessionCookie, sessionOk } from "./session.js";
+import { contentTypeIs, createSessionToken, fetchSiteAllowed, hostAllowed, originAllowed, sessionCookie, sessionOk } from "./session.js";
 import { createSpeaker, transcribeWav, type SpeakHandle } from "./speech.js";
 import { executeTurn } from "./turn.js";
 import type { WindowsIo } from "./windows/actions.js";
-import { chooseClick } from "./windows/policy.js";
+import { chooseClick, NeedsConfirm, PolicyError } from "./windows/policy.js";
+
+export const LOG_LIMIT = 500;
+export const CONFIRM_TTL_MS = 60_000;
+
+type Pending = { exp: number; run: () => Promise<string>; cancelled: string };
+
+// Short, fixed sentences for the user. Details (PowerShell stderr, paths) go to the log only.
+export function friendlyError(error: unknown): string {
+  if (error instanceof PolicyError) {
+    if (/app not found/.test(error.message)) return "I couldn't find that app.";
+    if (/ambiguous app/.test(error.message)) return "More than one app matches. Say the full name.";
+    if (/refused/.test(error.message)) return "I can't open that.";
+    if (/control not found/.test(error.message)) return "I couldn't find that on the screen.";
+    if (/password field/.test(error.message)) return "I won't type into a password field.";
+  }
+  return "I couldn't do that.";
+}
+
+function showPhone(phone: string): string {
+  return `+${phone}`;
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = path.join(ROOT, "public");
@@ -48,14 +69,22 @@ export function createRuntime(deps: {
   phone: PhoneClient;
   speaker?: ReturnType<typeof createSpeaker>;
   startLan?: () => Promise<{ host: string; port: number; fingerprint: string }>;
+  stopLan?: () => Promise<void>;
+  contacts?: () => Contact[];
+  now?: () => number;
+  whatsappDelayMs?: number;
 }): Runtime {
+  const now = deps.now ?? Date.now;
   const token = createSessionToken();
   const history = createHistory(20);
-  const pairing = createPairing();
+  const pairing = createPairing(now);
   const speaker = deps.speaker ?? createSpeaker();
+  const contacts = deps.contacts ?? (() => loadContacts(ROOT));
   const logs: string[] = [];
   let active: AbortController | null = null;
   let speakHandle: SpeakHandle | null = null;
+  let pending: Pending | null = null;
+  let pairTimer: NodeJS.Timeout | null = null;
 
   function secrets(): Array<string | undefined> {
     return [deps.config.apiKey, token, ...pairing.secrets()];
@@ -63,6 +92,57 @@ export function createRuntime(deps: {
 
   function log(message: string) {
     logs.push(redactSecrets(message, secrets()));
+    if (logs.length > LOG_LIMIT) logs.splice(0, logs.length - LOG_LIMIT);
+  }
+
+  // The LAN listener stays up only while a code is waiting or a paired phone still holds a valid token.
+  function closeLanIfIdle() {
+    if (pairing.isPending() || pairing.devices() > 0) return;
+    if (pairTimer) clearTimeout(pairTimer);
+    pairTimer = null;
+    if (!deps.stopLan) return;
+    deps.stopLan().then(
+      () => log("pairing listener closed"),
+      (error) => log(`pairing close failed ${error instanceof Error ? error.message : "error"}`),
+    );
+  }
+
+  function holdForYes(prompt: string, run: () => Promise<string>, cancelled = "Okay, I won't do it."): string {
+    pending = { exp: now() + CONFIRM_TTL_MS, run, cancelled };
+    return prompt;
+  }
+
+  async function sendWhatsApp(contact: { name: string; phone: string }, message: string): Promise<string> {
+    await deps.windows.openUrl(whatsAppUrl(contact.phone, message));
+    await new Promise((resolve) => setTimeout(resolve, deps.whatsappDelayMs ?? 3000));
+    let sent = false;
+    if (deps.windows.focusWindow) {
+      try {
+        await deps.windows.focusWindow("WhatsApp");
+        const point = chooseClick(await deps.windows.uiDump(), "Send");
+        await deps.windows.click(point.x, point.y);
+        sent = true;
+      } catch {
+        sent = false;
+      }
+    }
+    return sent
+      ? `Sent the WhatsApp message to ${contact.name}.`
+      : `Opened WhatsApp for ${contact.name}. Press send if the message is still waiting.`;
+  }
+
+  async function dial(contact: { name: string; phone: string }): Promise<string> {
+    if (!deps.windows.dial) throw new Error("dial");
+    await deps.windows.dial(contact.phone);
+    return contact.name === contact.phone ? `Calling ${showPhone(contact.phone)}.` : `Calling ${contact.name} (${showPhone(contact.phone)}).`;
+  }
+
+  function askToOpen(error: NeedsConfirm): string {
+    const url = error.url;
+    return holdForYes(error.prompt, async () => {
+      await deps.windows.openUrl(url);
+      return "Opened the link.";
+    }, "Okay, I won't open it.");
   }
 
   async function replyTo(text: string, signal: AbortSignal): Promise<string> {
@@ -75,14 +155,20 @@ export function createRuntime(deps: {
       signal,
       fetchImpl: deps.fetchImpl,
     });
-    const turn = await executeTurn({
-      userText: text,
-      modelMessage: result.message,
-      windows: deps.windows,
-      phone: deps.phone,
-      secrets: secrets(),
-    });
-    return turn.spoken;
+    try {
+      const turn = await executeTurn({
+        userText: text,
+        modelMessage: result.message,
+        windows: deps.windows,
+        phone: deps.phone,
+        secrets: secrets(),
+      });
+      return turn.spoken;
+    } catch (error) {
+      // A request from the phone cannot answer the PC's yes/no question, so an unlisted site is refused.
+      if (error instanceof NeedsConfirm) return "That site isn't on the usual list. Open it from the PC.";
+      throw error;
+    }
   }
 
   function stopAll() {
@@ -115,6 +201,30 @@ export function createRuntime(deps: {
     stopAll();
     const aloud = req.headers["x-client-speak"] !== "1";
     text = cleanHeard(text);
+    const waiting = pending;
+    pending = null;
+    if (waiting && now() <= waiting.exp) {
+      const answer = confirmAnswer(text);
+      if (answer === "no") {
+        sayNow(text, waiting.cancelled, res, aloud);
+        return;
+      }
+      if (answer === "yes") {
+        let spoken: string;
+        try {
+          spoken = await waiting.run();
+        } catch (error) {
+          log(`confirmed action failed ${error instanceof Error ? error.message : "error"}`);
+          spoken = friendlyError(error);
+        }
+        sayNow(text, spoken, res, aloud);
+        return;
+      }
+      // Anything else drops the waiting action and runs as a new request.
+    } else if (waiting && confirmAnswer(text) === "yes") {
+      sayNow(text, "That request timed out. Say it again.", res, aloud);
+      return;
+    }
     const local = localAction(text);
     if (local?.kind === "say") {
       sayNow(text, local.text, res, aloud);
@@ -124,7 +234,7 @@ export function createRuntime(deps: {
       const fetchImpl = deps.fetchImpl ?? fetch;
       let spoken = "I couldn't do that.";
       try {
-        if (local.kind === "weather") spoken = await weatherLine(fetchImpl);
+        if (local.kind === "weather") spoken = await weatherLine(fetchImpl, local.place);
         if (local.kind === "fact") spoken = await factLine(local.query, fetchImpl);
         if (local.kind === "play") spoken = await playLine(local.query, (url) => deps.windows.openUrl(url), fetchImpl);
       } catch (error) {
@@ -134,9 +244,25 @@ export function createRuntime(deps: {
       return;
     }
     if (local?.kind === "call" || local?.kind === "whatsapp" || local?.kind === "chat") {
-      const contact = local.kind === "chat" ? null : findContact(local.who, loadContacts(ROOT));
+      const match = local.kind === "chat" ? null : matchContact(local.who, contacts());
       let spoken = `I don't have a number for ${local.who}. Add the name and phone in contacts.json.`;
       try {
+        if (match?.kind === "ambiguous") {
+          spoken = whichOne(match.names);
+        } else if (match && match.kind !== "none" && local.kind === "whatsapp") {
+          // Never send without a spoken yes.
+          const contact = { name: match.name, phone: match.phone };
+          const message = local.message;
+          const label = match.kind === "number" ? showPhone(match.phone) : `${match.name} (${showPhone(match.phone)})`;
+          spoken = holdForYes(`Send '${message}' to ${label}? Say yes to send.`, () => sendWhatsApp(contact, message), "Okay, I won't send it.");
+        } else if (match && match.kind !== "none" && local.kind === "call") {
+          const contact = { name: match.name, phone: match.phone };
+          // A spoken number or an exact name dials now. A partial name match asks first.
+          spoken =
+            match.kind === "word"
+              ? holdForYes(`Call ${match.name} (${showPhone(match.phone)})? Say yes to call.`, () => dial(contact), "Okay, I won't call.")
+              : await dial(contact);
+        }
         if (local.kind === "chat") {
           const phone = normalizePhone(local.who);
           if (phone) {
@@ -148,29 +274,6 @@ export function createRuntime(deps: {
             await deps.windows.whatsappSearch(local.who);
             spoken = `Opened the ${local.who} chat in WhatsApp.`;
           }
-        }
-        if (contact && local.kind === "call") {
-          if (!deps.windows.dial) throw new Error("dial");
-          await deps.windows.dial(contact.phone);
-          spoken = `Calling ${contact.name}.`;
-        }
-        if (contact && local.kind === "whatsapp") {
-          await deps.windows.openUrl(whatsAppUrl(contact.phone, local.message));
-          await new Promise((resolve) => setTimeout(resolve, 3000));
-          let sent = false;
-          if (deps.windows.focusWindow) {
-            try {
-              await deps.windows.focusWindow("WhatsApp");
-              const point = chooseClick(await deps.windows.uiDump(), "Send");
-              await deps.windows.click(point.x, point.y);
-              sent = true;
-            } catch {
-              sent = false;
-            }
-          }
-          spoken = sent
-            ? `Sent the WhatsApp message to ${contact.name}.`
-            : `Opened WhatsApp for ${contact.name}. Press send if the message is still waiting.`;
         }
       } catch (error) {
         log(`reach failed ${error instanceof Error ? error.message : "error"}`);
@@ -194,7 +297,13 @@ export function createRuntime(deps: {
         res.write(`data: ${JSON.stringify({ replace: turn.spoken })}\n\n`);
         if (aloud) speakHandle = speaker.speak(turn.spoken);
       } catch (error) {
-        const spoken = error instanceof Error ? error.message : "I couldn't do that.";
+        let spoken: string;
+        if (error instanceof NeedsConfirm) {
+          spoken = askToOpen(error);
+        } else {
+          log(`tool failed ${local.name} ${error instanceof Error ? error.message : "error"}`);
+          spoken = friendlyError(error);
+        }
         history.add({ role: "assistant", content: spoken }, secrets());
         res.write(`data: ${JSON.stringify({ replace: spoken })}\n\n`);
         if (aloud) speakHandle = speaker.speak(spoken);
@@ -235,13 +344,19 @@ export function createRuntime(deps: {
           res.write(`data: ${JSON.stringify({ delta: clean })}\n\n`);
         },
       });
-      const turn = await executeTurn({
-        userText: text,
-        modelMessage: result.message,
-        windows: deps.windows,
-        phone: deps.phone,
-        secrets: secrets(),
-      });
+      let turn: { spoken: string };
+      try {
+        turn = await executeTurn({
+          userText: text,
+          modelMessage: result.message,
+          windows: deps.windows,
+          phone: deps.phone,
+          secrets: secrets(),
+        });
+      } catch (error) {
+        if (!(error instanceof NeedsConfirm)) throw error;
+        turn = { spoken: askToOpen(error) };
+      }
       history.add({ role: "assistant", content: turn.spoken }, secrets());
       if (turn.spoken !== streamed) {
         res.write(`data: ${JSON.stringify({ replace: turn.spoken })}\n\n`);
@@ -261,7 +376,7 @@ export function createRuntime(deps: {
         return;
       }
       const message = error instanceof ConfigError || error instanceof UpstreamError ? error.message : "chat_failed";
-      log(`chat error ${message}`);
+      log(`chat error ${message} ${error instanceof Error ? error.message : ""}`.trim());
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ error: redactSecrets(message, secrets()) })}\n\n`);
         res.end();
@@ -279,6 +394,24 @@ export function createRuntime(deps: {
       "Referrer-Policy": "no-referrer",
       "Cache-Control": "no-store",
     };
+    const port = req.socket.localPort;
+    // DNS rebinding: a page on attacker.example that resolves to 127.0.0.1 still sends its own Host.
+    if (!hostAllowed(req.headers.host, port)) {
+      sendJson(res, 403, { error: "host" });
+      return;
+    }
+    if (req.method === "POST") {
+      if (!originAllowed(req.headers.origin, port) || !fetchSiteAllowed(req.headers["sec-fetch-site"])) {
+        sendJson(res, 403, { error: "origin" });
+        return;
+      }
+      // text/plain and form posts skip the CORS preflight, so the API takes JSON only (and WAV for audio).
+      const type = url.pathname === "/api/transcribe" ? "audio/wav" : "application/json";
+      if (!contentTypeIs(req.headers["content-type"], type)) {
+        sendJson(res, 415, { error: "content_type" });
+        return;
+      }
+    }
     if (req.method === "GET" && FILES[url.pathname]) {
       const file = FILES[url.pathname];
       const body = fs.readFileSync(path.join(PUBLIC, file.name));
@@ -309,12 +442,22 @@ export function createRuntime(deps: {
           const code = pairing.start();
           const lan = await deps.startLan();
           log("pairing started");
+          if (pairTimer) clearTimeout(pairTimer);
+          pairTimer = setTimeout(closeLanIfIdle, PAIR_CODE_TTL_MS + 1_000);
+          pairTimer.unref();
           sendJson(res, 200, { code, host: lan.host, port: lan.port, fingerprint: lan.fingerprint });
         } catch (error) {
           log(`pairing failed ${error instanceof Error ? error.message : "error"}`);
           sendJson(res, 500, { error: "pairing_failed" });
         }
       })();
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/pair/revoke") {
+      pairing.revokeAll();
+      log("paired phones forgotten");
+      closeLanIfIdle();
+      sendJson(res, 200, { ok: true });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/chat") {
@@ -353,6 +496,17 @@ export function createRuntime(deps: {
 
   const phone: http.RequestListener = (req, res) => {
     const url = new URL(req.url ?? "/", "https://phone.local");
+    // The phone app is not a browser: it sends no Origin, it posts JSON, and it addresses the LAN IP it was shown.
+    // A browser page on the LAN (or one rebinding a name to this IP) fails at least one of these.
+    const local = `${(req.socket.localAddress ?? "").replace(/^::ffff:/, "")}:${req.socket.localPort}`;
+    if ((req.headers.host ?? "").trim().toLowerCase() !== local || req.headers.origin !== undefined) {
+      sendJson(res, 403, { error: "origin" });
+      return;
+    }
+    if (req.method === "POST" && !contentTypeIs(req.headers["content-type"], "application/json")) {
+      sendJson(res, 415, { error: "content_type" });
+      return;
+    }
     if (req.method === "POST" && url.pathname === "/pair") {
       void readBody(req, 4_000).then((raw) => {
         let code = "";
@@ -364,12 +518,14 @@ export function createRuntime(deps: {
         }
         try {
           const deviceToken = pairing.redeem(code);
-          log(`paired device ${deviceToken}`);
+          log("paired a device");
           sendJson(res, 200, { token: deviceToken });
         } catch (error) {
           const reason = error instanceof Error ? error.message : "pair_failed";
           log(`pair refused ${reason}`);
-          sendJson(res, 401, { error: reason === "expired" ? "expired" : "wrong_code" });
+          if (reason === "too many attempts") sendJson(res, 429, { error: "too_many_attempts" });
+          else sendJson(res, 401, { error: reason === "expired" ? "expired" : "wrong_code" });
+          if (reason === "too many attempts" || reason === "expired") closeLanIfIdle();
         }
       }).catch(() => sendJson(res, 400, { error: "bad_body" }));
       return;

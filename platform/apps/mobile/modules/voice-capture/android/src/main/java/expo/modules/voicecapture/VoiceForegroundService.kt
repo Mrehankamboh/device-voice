@@ -1,10 +1,12 @@
 package expo.modules.voicecapture
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -13,6 +15,13 @@ class VoiceForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // Android 14+ throws SecurityException for a microphone service without RECORD_AUDIO.
+    // VoiceCaptureModule checks first; this guard covers a permission revoked in between.
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      running = false
+      stopSelf()
+      return START_NOT_STICKY
+    }
     val manager = getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= 26) {
       val channel = NotificationChannel(CHANNEL, "Microphone", NotificationManager.IMPORTANCE_DEFAULT)
@@ -36,10 +45,17 @@ class VoiceForegroundService : Service() {
         .setOngoing(true)
         .build()
     }
-    if (Build.VERSION.SDK_INT >= 34) {
-      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    try {
+      if (Build.VERSION.SDK_INT >= 34) {
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (_: Exception) {
+      // SecurityException or ForegroundServiceStartNotAllowedException: stop instead of crashing the app.
+      running = false
+      stopSelf()
+      return START_NOT_STICKY
     }
     running = true
     return START_NOT_STICKY

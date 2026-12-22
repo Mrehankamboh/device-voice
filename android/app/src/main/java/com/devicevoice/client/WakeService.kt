@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
@@ -38,6 +39,19 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     private var armed = false
     private var listenGen = 0
 
+    /** True while a reply is being spoken. The mic stays closed so it does not hear its own voice. */
+    private var speaking = false
+    private var speakGen = 0
+
+    /** True while a command runs. Listening restarts after its reply is spoken. */
+    private var working = false
+
+    /** Quiet sessions in a row. Each one waits a little longer before listening again, up to 3 seconds. */
+    private var misses = 0
+
+    /** Ask for on-device recognition first. Turned off when the phone has no offline model. */
+    private var preferOffline = true
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -54,16 +68,21 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground()
+        if (!startInForeground()) return START_NOT_STICKY
         when (intent?.action) {
             ACTION_STOP -> {
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(WAKE, false).apply()
+                prefs(this).edit()
+                    .putBoolean(WAKE, false)
+                    .putBoolean(USER_OFF, true)
+                    .apply()
                 shutdown()
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
                 paused = true
+                listenGen += 1
                 quietCancel()
+                releaseAwake()
                 return START_STICKY
             }
             ACTION_RESUME -> {
@@ -75,15 +94,14 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         }
         alive = true
         paused = false
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(WAKE, true).apply()
-        if (wakeLock?.isHeld != true) wakeLock?.acquire()
+        prefs(this).edit().putBoolean(WAKE, true).apply()
         if (recognizer == null) openMic()
         schedule(200)
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(WAKE, false)) {
+        if (prefs(this).getBoolean(WAKE, false)) {
             try {
                 startForegroundService(Intent(this, WakeService::class.java))
             } catch (_: Exception) {
@@ -94,15 +112,16 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         alive = false
+        handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
         hideOrb()
-        if (wakeLock?.isHeld == true) wakeLock?.release()
+        releaseAwake()
         speaker?.shutdown()
         super.onDestroy()
     }
 
-    private fun startInForeground() {
+    private fun startInForeground(): Boolean {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "Hey Nova", NotificationManager.IMPORTANCE_LOW)
@@ -115,17 +134,33 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             Intent(this, WakeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val open = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("Voice")
             .setContentText("Listening for Hey Nova")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setContentIntent(open)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(7, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(7, notification)
+            }
+            return true
+        } catch (_: Exception) {
+            // Android refused a microphone service right now (for example, started from the background
+            // or without the microphone permission). Stop cleanly instead of crashing; opening Voice starts it again.
+            alive = false
+            stopSelf()
+            return false
         }
     }
 
@@ -134,20 +169,9 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(bundle: Bundle?) = heard(textOf(bundle), false)
-                override fun onPartialResults(bundle: Bundle?) = heard(textOf(bundle), true)
-                override fun onError(error: Int) {
-                    if (canceling) {
-                        canceling = false
-                        return
-                    }
-                    if (!alive || paused) return
-                    if (stage == Stage.COMMAND) {
-                        stage = Stage.WAKE
-                        hideOrb()
-                    }
-                    schedule(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 900 else 450)
-                }
+                override fun onResults(bundle: Bundle?) = heard(textOf(bundle))
+                override fun onPartialResults(bundle: Bundle?) = partial(textOf(bundle))
+                override fun onError(error: Int) = failed(error)
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -162,67 +186,165 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         return bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
     }
 
-    private fun heard(raw: String, partial: Boolean) {
-        if (!alive || paused || !armed || raw.isBlank()) return
+    /**
+     * Partial results only show the orb when the wake phrase starts. They never run a command:
+     * "Hey Nova call Ali" may still be growing into "... on WhatsApp".
+     */
+    private fun partial(raw: String) {
+        if (!alive || paused || !armed || stage != Stage.WAKE) return
+        if (afterHeyNova(raw) != null) showOrb()
+    }
+
+    /** A final result. Every path out of here either runs a command (which re-arms after the reply) or re-arms now. */
+    private fun heard(raw: String) {
+        if (!alive || paused || !armed) return
+        armed = false
         if (stage == Stage.WAKE) {
-            val rest = afterHeyNova(raw) ?: return
-            armed = false
+            val rest = afterHeyNova(raw)
+            if (rest == null) {
+                // Speech that is not for Nova, or nothing at all. A partial may have shown the orb: take it down.
+                if (raw.isBlank()) misses += 1 else misses = 0
+                hideOrb()
+                schedule(if (raw.isBlank()) backoff() else 250)
+                return
+            }
+            misses = 0
             turn += 1
             showOrb()
-            quietCancel()
             if (rest.isEmpty()) {
                 stage = Stage.COMMAND
-                schedule(300)
+                schedule(250)
                 return
             }
             finish(rest, turn)
             return
         }
-        if (partial) return
-        armed = false
+        stage = Stage.WAKE
+        if (raw.isBlank()) {
+            hideOrb()
+            schedule(400)
+            return
+        }
+        misses = 0
         turn += 1
-        quietCancel()
         finish(raw, turn)
+    }
+
+    private fun failed(error: Int) {
+        if (canceling) {
+            canceling = false
+            return
+        }
+        armed = false
+        if (!alive || paused) return
+        // Nothing usable was heard: drop back to waiting for Hey Nova and take down any orb a partial showed.
+        stage = Stage.WAKE
+        hideOrb()
+        if (preferOffline && error in OFFLINE_UNAVAILABLE) {
+            // No on-device model for this language (or it failed): use the online recognizer from now on.
+            preferOffline = false
+            schedule(300)
+            return
+        }
+        val delay = when (error) {
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                misses += 1
+                backoff()
+            }
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 900L
+            else -> 450L
+        }
+        schedule(delay)
+    }
+
+    /** 600 ms after the first quiet session, then 1.2 s, 2 s, and at most 3 s. */
+    private fun backoff(): Long = when {
+        misses <= 1 -> 600L
+        misses == 2 -> 1200L
+        misses == 3 -> 2000L
+        else -> 3000L
     }
 
     private fun finish(text: String, ticket: Int) {
         stage = Stage.WAKE
+        working = true
+        listenGen += 1
+        holdAwake()
         Assistant.run(applicationContext, text) { spoken ->
             handler.post {
-                if (ticket != turn) return@post
-                speak(spoken)
-                handler.postDelayed({
-                    if (ticket == turn) hideOrb()
-                }, 2800)
-                schedule(700)
+                working = false
+                if (!alive) return@post
+                if (ticket != turn) {
+                    schedule(400)
+                    return@post
+                }
+                speak(spoken, ticket)
             }
         }
     }
 
-    private fun speak(text: String) {
-        val voice = speaker ?: return
+    /** Speaks the reply with the mic closed, then hides the orb and listens again. */
+    private fun speak(text: String, ticket: Int) {
+        val voice = speaker
+        if (voice == null || text.isBlank()) {
+            doneSpeaking(ticket, ++speakGen)
+            return
+        }
+        speaking = true
+        listenGen += 1
+        holdAwake()
+        val gen = ++speakGen
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
-                handler.post { hideOrb() }
+                handler.post { doneSpeaking(ticket, gen) }
             }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                handler.post { hideOrb() }
+                handler.post { doneSpeaking(ticket, gen) }
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                handler.post { doneSpeaking(ticket, gen) }
             }
         })
-        voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova")
+        val result = try {
+            voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nova")
+        } catch (_: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            doneSpeaking(ticket, gen)
+            return
+        }
+        // If the speech engine never reports back, listen again anyway.
+        handler.postDelayed({ doneSpeaking(ticket, gen) }, 4000L + text.length * 90L)
+    }
+
+    private fun doneSpeaking(ticket: Int, gen: Int) {
+        if (gen != speakGen) return
+        speakGen += 1
+        speaking = false
+        if (ticket == turn) hideOrb()
+        schedule(500)
     }
 
     private fun schedule(delay: Long) {
         listenGen += 1
         val ticket = listenGen
+        if (alive && !paused) holdAwake()
         handler.postDelayed({
             if (!alive || paused || ticket != listenGen) return@postDelayed
+            // The reply (or the command) re-arms listening when it finishes.
+            if (speaking || working) return@postDelayed
             val speech = recognizer
             if (speech == null) {
                 openMic()
-                schedule(400)
+                if (recognizer == null) {
+                    // No speech recognizer on this phone. Try again later rather than spinning.
+                    schedule(30_000)
+                } else {
+                    schedule(400)
+                }
                 return@postDelayed
             }
             val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -230,6 +352,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
             }
             try {
                 armed = true
@@ -243,8 +366,27 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         }, delay)
     }
 
+    /**
+     * Keeps the CPU awake between listening sessions so restarts are not delayed while the screen is off.
+     * Each call renews a short timeout, so the lock lapses by itself if the loop ever stops.
+     */
+    private fun holdAwake() {
+        try {
+            wakeLock?.acquire(AWAKE_MS)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseAwake() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun quietCancel() {
         canceling = true
+        armed = false
         try {
             recognizer?.cancel()
         } catch (_: Exception) {
@@ -289,11 +431,15 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         alive = false
         turn += 1
         listenGen += 1
+        speakGen += 1
         paused = true
+        speaking = false
+        handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
+        speaker?.stop()
         hideOrb()
-        if (wakeLock?.isHeld == true) wakeLock?.release()
+        releaseAwake()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -306,7 +452,22 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_RESUME = "resume"
         const val PREFS = "voice"
         const val WAKE = "wake"
+
+        /** Set when the user taps Stop. Voice then waits for the user to turn Hey Nova on again. */
+        const val USER_OFF = "wakeUserOff"
         private const val CHANNEL = "nova"
+        private const val AWAKE_MS = 60_000L
+
+        /** Errors that mean the on-device recognizer cannot serve this request. */
+        private val OFFLINE_UNAVAILABLE = setOf(
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+        )
+
+        fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
 }
 

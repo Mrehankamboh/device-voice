@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { pageArgs, type PageQuery } from "../common/pagination";
 import {
   appNeedsConfirm,
   containsSecret,
   detectIntent,
   languageFromText,
   languageOf,
+  MODEL_CONFIRM_TOOLS,
   phrase,
   TOOLS,
   toolFromModel,
@@ -25,12 +27,28 @@ export interface ToolResult {
   clientAction?: { type: "open-app"; name: string } | { type: "open-url"; url: string };
 }
 
+/** Where a turn came from. */
+export interface ToolContext {
+  /** The device's sign-in session (or socket). A bare "yes" only confirms an action proposed to the same channel. */
+  channel?: string;
+  /** The confirm.id the client was shown. When present it must match exactly. */
+  confirmId?: string;
+}
+
 interface Pending {
   id: string;
+  userId: string;
+  channel: string;
   tool: string;
   args: Record<string, string>;
+  created: number;
   expires: number;
 }
+
+/** A confirm id is accepted for this long. */
+export const CONFIRM_ID_MS = 5 * 60 * 1000;
+/** A bare "yes" with no confirm id is accepted for this long, and only from the same channel. */
+export const BARE_YES_MS = 2 * 60 * 1000;
 
 @Injectable()
 export class ToolsService {
@@ -39,7 +57,7 @@ export class ToolsService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async handle(userId: string, text: string, now = new Date()): Promise<ToolResult | null> {
+  async handle(userId: string, text: string, now = new Date(), context: ToolContext = {}): Promise<ToolResult | null> {
     const clock = Date.now();
     for (const [key, item] of this.pending) {
       if (item.expires < clock) this.pending.delete(key);
@@ -47,22 +65,23 @@ export class ToolsService {
     const language = await this.replyLanguage(userId, text);
     const intent = detectIntent(text, now);
     if (!intent) return null;
-    if (intent === "confirm") return this.confirm(userId, language);
+    if (intent === "confirm") return this.confirm(userId, language, context);
     if (intent === "cancel") {
-      this.pending.delete(userId);
+      const pending = this.find(userId, context);
+      if (pending) this.pending.delete(pending.id);
       return { text: phrase(language, "cancelled"), source: "command" };
     }
     if (intent.tool === "rejected") return { text: phrase(language, "unavailable"), source: "command" };
-    return this.run(userId, intent, language);
+    return this.run(userId, intent, language, { ...context, fromModel: false });
   }
 
-  async fromModel(userId: string, reply: string): Promise<ToolResult | null> {
+  async fromModel(userId: string, reply: string, context: ToolContext = {}): Promise<ToolResult | null> {
     const call = toolFromModel(reply);
     if (!call || !TOOLS[call.tool]) return null;
-    return this.run(userId, call, await this.language(userId));
+    return this.run(userId, call, await this.language(userId), { ...context, fromModel: true });
   }
 
-  async run(userId: string, call: ToolCall, language = "en" as Language): Promise<ToolResult> {
+  async run(userId: string, call: ToolCall, language = "en" as Language, context: ToolContext & { fromModel?: boolean } = {}): Promise<ToolResult> {
     if (!TOOLS[call.tool]) return this.finish(userId, call.tool, false, phrase(language, "unavailable"));
     let args: Record<string, string>;
     try {
@@ -72,23 +91,49 @@ export class ToolsService {
     }
     if (call.tool === "propose_memory") {
       if (containsSecret(args.note)) return this.finish(userId, call.tool, false, phrase(language, "secret"));
-      return this.ask(userId, "save_memory", args, language, phrase(language, "ask", args.note));
+      return this.ask(userId, context, "save_memory", args, phrase(language, "ask", args.note));
     }
-    const sensitive = TOOLS[call.tool].sensitive || (call.tool === "open_app" && appNeedsConfirm(args.name)) || (call.tool === "open_url" && urlNeedsConfirm(args.url));
-    if (sensitive) return this.ask(userId, call.tool, args, language, phrase(language, "confirm", args.title || args.note || args.name || args.url || call.tool));
+    const sensitive = TOOLS[call.tool].sensitive
+      || (context.fromModel === true && MODEL_CONFIRM_TOOLS.has(call.tool))
+      || (call.tool === "open_app" && appNeedsConfirm(args.name))
+      || (call.tool === "open_url" && urlNeedsConfirm(args.url));
+    if (sensitive) {
+      const label = args.next ? `${args.title || args.note} -> ${args.next}` : args.title || args.note || args.body || args.name || args.url || call.tool;
+      return this.ask(userId, context, call.tool, args, phrase(language, "confirm", label));
+    }
     return this.execute(userId, call.tool, args, language);
   }
 
-  private ask(userId: string, tool: string, args: Record<string, string>, language: Language, text: string): ToolResult {
+  private ask(userId: string, context: ToolContext, tool: string, args: Record<string, string>, text: string): ToolResult {
     const id = randomUUID();
-    this.pending.set(userId, { id, tool, args, expires: Date.now() + 5 * 60 * 1000 });
+    const now = Date.now();
+    // One open question per user and channel: a newer proposal replaces an older one from the same device.
+    for (const [key, item] of this.pending) {
+      if (item.userId === userId && item.channel === (context.channel ?? "")) this.pending.delete(key);
+    }
+    this.pending.set(id, { id, userId, channel: context.channel ?? "", tool, args, created: now, expires: now + CONFIRM_ID_MS });
     return { text, source: "command", confirm: { id, label: text } };
   }
 
-  private async confirm(userId: string, language: Language): Promise<ToolResult> {
-    const pending = this.pending.get(userId);
-    this.pending.delete(userId);
-    if (!pending || pending.expires < Date.now()) return { text: phrase(language, "nothing"), source: "command" };
+  /** With an id: that exact action. Without one: the latest action proposed to this channel in the last two minutes. */
+  private find(userId: string, context: ToolContext, now = Date.now()): Pending | null {
+    if (context.confirmId) {
+      const item = this.pending.get(context.confirmId);
+      return item && item.userId === userId && item.expires >= now ? item : null;
+    }
+    let latest: Pending | null = null;
+    for (const item of this.pending.values()) {
+      if (item.userId !== userId || item.channel !== (context.channel ?? "")) continue;
+      if (now - item.created > BARE_YES_MS) continue;
+      if (!latest || item.created > latest.created) latest = item;
+    }
+    return latest;
+  }
+
+  private async confirm(userId: string, language: Language, context: ToolContext): Promise<ToolResult> {
+    const pending = this.find(userId, context);
+    if (!pending) return { text: phrase(language, "nothing"), source: "command" };
+    this.pending.delete(pending.id);
     return this.execute(userId, pending.tool, pending.args, language);
   }
 
@@ -197,8 +242,8 @@ export class ToolsService {
     return { text: phrase(language, "unavailable") };
   }
 
-  async listNotes(userId: string) {
-    return this.prisma.note.findMany({ where: { userId }, orderBy: { createdAt: "desc" } });
+  async listNotes(userId: string, page: PageQuery = {}) {
+    return this.prisma.note.findMany({ where: { userId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], ...pageArgs(page) });
   }
 
   async addNote(userId: string, body: string) {
