@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Module, Param, Patch, Post } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsBoolean, IsISO8601, IsOptional, IsString, MinLength } from "class-validator";
+import { IsBoolean, IsISO8601, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
 import { PrismaService } from "../prisma/prisma.service";
@@ -8,6 +8,7 @@ import { PrismaService } from "../prisma/prisma.service";
 class ReminderDto {
   @IsString()
   @MinLength(1)
+  @MaxLength(200)
   title!: string;
 
   @IsISO8601()
@@ -22,6 +23,7 @@ class ReminderPatchDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
+  @MaxLength(200)
   title?: string;
 
   @IsOptional()

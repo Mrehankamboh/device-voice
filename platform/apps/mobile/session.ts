@@ -2,17 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 import type { AssistantState, ChatMessage, ConnectionStatus, Screen, ThemeMode } from "@voice/shared-types";
 import { appendMessage, formatClock, micStatusFor } from "@voice/shared-utils";
-import { createApi, type ApiDevice, type ApiHistoryItem, type ApiReminder, type ApiUser } from "./api";
-import { playWav, recordSpeech, requestMicrophone, setAndroidListening, speakOnDevice, stopCapture, stopSpeech } from "./capture";
+import { createApi, isAuthError, isOfflineError, type ApiDevice, type ApiHistoryItem, type ApiReminder, type ApiUser } from "./api";
+import { discardRecording, NO_WAKE_MODEL, playWav, recordSpeech, requestMicrophone, setAndroidListening, speakOnDevice, stopCapture, stopSpeech, wakeModelInstalled } from "./capture";
 import { listeningDecision, type AppActivity, type MicPermission, type PhonePlatform } from "./platform";
 import { loadRefresh, loadToken, saveRefresh, saveToken } from "./storage";
 import { nativeCapture } from "voice-capture";
 
 const api = createApi(process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:3040", __DEV__ ? "development" : "production");
 
+const OFFLINE_NOTICE = "The local backend is not reachable. You are still signed in. Voice reconnects when you open it again.";
+const SESSION_ENDED = "Your session ended. Sign in again.";
+
 function phonePlatform(): PhonePlatform {
   if (Platform.OS === "android" || Platform.OS === "ios") return Platform.OS;
   return "web";
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 export function usePhoneSession() {
@@ -47,10 +54,13 @@ export function usePhoneSession() {
   const [appState, setAppState] = useState<AppActivity>("active");
   const [notice, setNotice] = useState("");
   const [voiceNote, setVoiceNote] = useState("Piper speaks from this computer when it is installed. Otherwise this phone speaks.");
-  const [tick, setTick] = useState(0);
   const conversationId = useRef<string | undefined>(undefined);
   const stopRecord = useRef<AbortController | null>(null);
   const player = useRef<{ pause?: () => void } | null>(null);
+  const userRef = useRef<ApiUser | null>(null);
+  const restoring = useRef(false);
+  userRef.current = user;
+  const wakeModel = wakeModelInstalled();
 
   const decision = listeningDecision({
     platform,
@@ -58,78 +68,11 @@ export function usePhoneSession() {
     listeningEnabled,
     permission,
     foregroundService,
-    wakeModelInstalled: nativeCapture()?.wakeModelInstalled() ?? false,
+    wakeModelInstalled: wakeModel,
   });
 
-  async function refresh(signedIn: ApiUser) {
-    setUser(signedIn);
-    setConnection("connected");
-    const [settings, rows, past, savedDevices, voice, savedMemories, savedNotes] = await Promise.all([
-      api.settings(),
-      api.reminders(),
-      api.history(),
-      platform === "web" ? api.devices() : api.syncDevice(platform, platform === "android" ? "Android phone" : "iPhone"),
-      api.voiceStatus(),
-      api.memories(),
-      api.notes(),
-    ]);
-    setThemeState(settings.theme);
-    if (settings.language === "ur" || settings.language === "hi") setLanguageState(settings.language);
-    setSharePrompts(Boolean(settings.sharePrompts));
-    setReminders(rows);
-    const due = rows.find((row) => !row.done && new Date(row.dueAt).getTime() <= Date.now());
-    if (due) setNotice(`Reminder: ${due.title}`);
-    setMemories(savedMemories);
-    setNotes(savedNotes);
-    setHistory(past);
-    setDevices(savedDevices);
-    setVoiceNote(voice.piper ? "Piper is ready on this computer." : "Piper is not installed. This phone will speak replies. whisper.cpp is not installed, so speech-to-text waits for the local model.");
-  }
-
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 140);
-    const activity = AppState.addEventListener("change", (next) => {
-      setAppState(next === "active" ? "active" : next === "background" ? "background" : "inactive");
-    });
-    api.onSession((access, nextRefresh) => {
-      void saveToken(access);
-      void saveRefresh(nextRefresh);
-    });
-    void (async () => {
-      const saved = await loadToken();
-      const savedRefresh = await loadRefresh();
-      if (!saved) return;
-      api.setToken(saved);
-      api.setRefreshToken(savedRefresh);
-      try {
-        await refresh(await api.me());
-      } catch {
-        api.setToken("");
-        api.setRefreshToken("");
-        await saveToken("");
-        await saveRefresh("");
-      }
-    })();
-    return () => {
-      clearInterval(timer);
-      activity.remove();
-    };
-  }, []);
-
-  async function submitAuth() {
-    try {
-      const signedIn = creating ? await api.register(email.trim(), name.trim() || "Voice", password) : await api.login(email.trim(), password);
-      await saveToken(api.token());
-      await saveRefresh(api.refreshToken());
-      setPassword("");
-      await refresh(signedIn);
-      setNotice("");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Sign in failed.");
-    }
-  }
-
-  async function signOut() {
+  /** Forgets the session on this phone. Used for sign out and when the backend refuses the tokens. */
+  async function clearSession() {
     api.setToken("");
     api.setRefreshToken("");
     await saveToken("");
@@ -140,13 +83,130 @@ export function usePhoneSession() {
     setScreen("assistant");
   }
 
+  /**
+   * Shows an error from any backend call. Only a refused session (401 after a failed refresh) signs out;
+   * an unreachable backend keeps the tokens and shows offline.
+   */
+  async function report(error: unknown, fallback: string) {
+    if (isAuthError(error) && userRef.current) {
+      await clearSession();
+      setNotice(SESSION_ENDED);
+      return;
+    }
+    if (isOfflineError(error)) {
+      setConnection("offline");
+      setNotice(OFFLINE_NOTICE);
+      return;
+    }
+    setNotice(messageOf(error, fallback));
+  }
+
+  /** Wraps a button handler so a failure shows a notice instead of an unhandled promise rejection. */
+  function guard<A extends unknown[]>(run: (...args: A) => Promise<unknown>, fallback: string) {
+    return async (...args: A) => {
+      try {
+        await run(...args);
+      } catch (error) {
+        await report(error, fallback);
+      }
+    };
+  }
+
+  async function refresh(signedIn: ApiUser) {
+    setUser(signedIn);
+    setConnection("connected");
+    try {
+      const [settings, rows, past, savedDevices, voice, savedMemories, savedNotes] = await Promise.all([
+        api.settings(),
+        api.reminders(),
+        api.history(),
+        platform === "web" ? api.devices() : api.syncDevice(platform, platform === "android" ? "Android phone" : "iPhone"),
+        api.voiceStatus(),
+        api.memories(),
+        api.notes(),
+      ]);
+      setThemeState(settings.theme);
+      if (settings.language === "ur" || settings.language === "hi") setLanguageState(settings.language);
+      setSharePrompts(Boolean(settings.sharePrompts));
+      setReminders(rows);
+      const due = rows.find((row) => !row.done && new Date(row.dueAt).getTime() <= Date.now());
+      if (due) setNotice(`Reminder: ${due.title}`);
+      setMemories(savedMemories);
+      setNotes(savedNotes);
+      setHistory(past);
+      setDevices(savedDevices);
+      setVoiceNote(voice.piper ? "Piper is ready on this computer." : "Piper is not installed. This phone will speak replies. whisper.cpp is not installed, so speech-to-text waits for the local model.");
+    } catch (error) {
+      // The account is valid; one of the loads failed. Keep the tokens unless the session itself was refused.
+      await report(error, "Some of your data could not be loaded.");
+    }
+  }
+
+  /** Signs back in from the saved tokens. Network errors keep the tokens so the next try can succeed. */
+  async function restore() {
+    if (restoring.current || userRef.current) return;
+    restoring.current = true;
+    try {
+      const saved = await loadToken();
+      const savedRefresh = await loadRefresh();
+      if (!saved && !savedRefresh) return;
+      api.setToken(saved);
+      api.setRefreshToken(savedRefresh);
+      try {
+        await refresh(await api.me());
+      } catch (error) {
+        if (isAuthError(error)) {
+          await clearSession();
+          setNotice(SESSION_ENDED);
+        } else {
+          setConnection("offline");
+          setNotice(isOfflineError(error) ? OFFLINE_NOTICE : messageOf(error, "Voice could not sign you back in. It will try again."));
+        }
+      }
+    } finally {
+      restoring.current = false;
+    }
+  }
+
+  useEffect(() => {
+    const activity = AppState.addEventListener("change", (next) => {
+      setAppState(next === "active" ? "active" : next === "background" ? "background" : "inactive");
+      if (next === "active" && !userRef.current) void restore();
+    });
+    api.onSession((access, nextRefresh) => {
+      void saveToken(access).catch(() => undefined);
+      void saveRefresh(nextRefresh).catch(() => undefined);
+    });
+    void restore();
+    return () => {
+      activity.remove();
+    };
+  }, []);
+
+  async function submitAuth() {
+    try {
+      const signedIn = creating ? await api.register(email.trim(), name.trim() || "Voice", password) : await api.login(email.trim(), password);
+      await saveToken(api.token());
+      await saveRefresh(api.refreshToken());
+      setPassword("");
+      setNotice("");
+      await refresh(signedIn);
+    } catch (error) {
+      setNotice(isOfflineError(error) ? "The local backend is not reachable." : messageOf(error, "Sign in failed."));
+    }
+  }
+
+  async function signOut() {
+    await clearSession();
+  }
+
   async function setTheme(next: ThemeMode) {
     setThemeState(next);
     if (!user) return;
     try {
       await api.saveSettings({ theme: next });
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "The theme was not saved.");
+      await report(error, "The theme was not saved.");
     }
   }
 
@@ -174,6 +234,7 @@ export function usePhoneSession() {
     setNotice("");
     try {
       const result = await api.chat(text, conversationId.current);
+      setConnection("connected");
       conversationId.current = result.conversationId;
       setConfirm(result.confirm || null);
       if (result.clientAction?.type === "open-url" && result.clientAction.url.startsWith("https://")) {
@@ -181,14 +242,18 @@ export function usePhoneSession() {
       }
       setMessages((current) => appendMessage(current, "assistant", result.text, at));
       setState("speaking");
-      await speak(result.text);
+      try {
+        await speak(result.text);
+      } catch {
+        // Piper failed: the phone still says the reply.
+        speakOnDevice(result.text);
+      }
       setState("idle");
       setHistory(await api.history());
       if (result.text.startsWith("Reminder")) setReminders(await api.reminders());
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "The assistant could not answer.");
       setState("error");
-      setConnection("offline");
+      await report(error, "The assistant could not answer.");
     }
   }
 
@@ -213,11 +278,16 @@ export function usePhoneSession() {
       setNotice("Speech capture runs in the Android or iOS build. You can still type.");
       return;
     }
-    const allowed = permission === "granted" ? permission : await requestMicrophone();
+    let allowed: MicPermission;
+    try {
+      allowed = permission === "granted" ? permission : await requestMicrophone();
+    } catch {
+      allowed = "denied";
+    }
     setPermission(allowed);
     if (user) {
       try {
-        await api.setMic(allowed);
+        await api.setMic(allowed === "granted" ? "granted" : "denied");
       } catch {
         // The recording indicator still follows this phone.
       }
@@ -228,7 +298,7 @@ export function usePhoneSession() {
       listeningEnabled,
       permission: allowed,
       foregroundService,
-      wakeModelInstalled: nativeCapture()?.wakeModelInstalled() ?? false,
+      wakeModelInstalled: wakeModel,
     });
     if (!next.record) {
       setState("error");
@@ -239,17 +309,22 @@ export function usePhoneSession() {
     setNotice("Microphone is recording.");
     const controller = new AbortController();
     stopRecord.current = controller;
+    let recordedUri: string | undefined;
     try {
       const audio = await recordSpeech(controller.signal, appState === "active");
+      recordedUri = audio.uri;
       if (controller.signal.aborted) return;
       setState("processing");
-      const heard = audio.uri ? await api.transcribeUri(audio.uri) : await api.transcribe(audio.bytes || new ArrayBuffer());
+      const heard = audio.uri ? await api.transcribeUri(audio.uri) : await api.transcribe(audio.bytes || new ArrayBuffer(0));
       if (!heard.text) throw new Error("No speech was heard.");
       await ask(heard.text);
     } catch (error) {
       if (controller.signal.aborted) return;
-      setNotice(error instanceof Error ? error.message : "The microphone could not be used.");
       setState("error");
+      await report(error, "The microphone could not be used.");
+    } finally {
+      // Each recording is its own file; remove it once it has been uploaded (or failed).
+      discardRecording(recordedUri);
     }
   }
 
@@ -293,9 +368,14 @@ export function usePhoneSession() {
   }
 
   async function setBackground(enabled: boolean) {
-    const reason = await setAndroidListening(enabled);
-    setForegroundService(enabled && platform === "android" && Boolean(nativeCapture()));
-    setNotice(reason);
+    if (enabled && !wakeModel) {
+      setForegroundService(false);
+      setNotice(NO_WAKE_MODEL);
+      return;
+    }
+    const result = await setAndroidListening(enabled);
+    setForegroundService(result.started);
+    setNotice(result.message);
   }
 
   function openFromShortcut() {
@@ -316,8 +396,8 @@ export function usePhoneSession() {
     messages,
     history,
     opened,
-    openHistory,
-    deleteHistory,
+    openHistory: guard(openHistory, "That conversation could not be opened."),
+    deleteHistory: guard(deleteHistory, "That conversation could not be deleted."),
     reminders,
     memories,
     notes,
@@ -327,42 +407,42 @@ export function usePhoneSession() {
     setNoteDraft,
     language,
     confirm,
-    addMemory: async () => {
+    addMemory: guard(async () => {
       const note = memoryDraft.trim();
       if (!note) return;
       await api.addMemory(note);
       setMemoryDraft("");
       setMemories(await api.memories());
-    },
-    deleteMemory: async (id: string) => {
+    }, "The memory was not saved."),
+    deleteMemory: guard(async (id: string) => {
       await api.deleteMemory(id);
       setMemories(await api.memories());
-    },
-    editMemory: async (id: string, note: string) => {
+    }, "The memory was not deleted."),
+    editMemory: guard(async (id: string, note: string) => {
       await api.updateMemory(id, note);
       setMemories(await api.memories());
-    },
-    addNote: async () => {
+    }, "The memory was not changed."),
+    addNote: guard(async () => {
       const body = noteDraft.trim();
       if (!body) return;
       await api.addNote(body);
       setNoteDraft("");
       setNotes(await api.notes());
-    },
-    deleteNote: async (id: string) => {
+    }, "The note was not saved."),
+    deleteNote: guard(async (id: string) => {
       await api.deleteNote(id);
       setNotes(await api.notes());
-    },
-    setLanguage: async (next: "en" | "ur" | "hi") => {
+    }, "The note was not deleted."),
+    setLanguage: guard(async (next: "en" | "ur" | "hi") => {
       setLanguageState(next);
       await api.saveSettings({ language: next });
-    },
+    }, "The language was not saved."),
     allowPending: () => ask("yes"),
     cancelPending: () => ask("no"),
     reminderTitle,
     setReminderTitle,
-    addReminder,
-    toggleReminder,
+    addReminder: guard(addReminder, "The reminder was not saved."),
+    toggleReminder: guard(toggleReminder, "The reminder was not changed."),
     devices,
     draft,
     onDraft: (value: string) => {
@@ -379,43 +459,46 @@ export function usePhoneSession() {
     accountPassword,
     setAccountPassword,
     sharePrompts,
-    setSharing: async (enabled: boolean) => {
+    setSharing: guard(async (enabled: boolean) => {
       setSharePrompts(enabled);
       if (!user) return;
       await api.saveSettings({ sharePrompts: enabled });
-    },
-    clearHistory: async () => {
+    }, "The sharing setting was not saved."),
+    clearHistory: guard(async () => {
       await api.clearHistory();
       setHistory([]);
       setOpened(null);
       setMessages([]);
-    },
-    deleteAccount: async () => {
-      if (accountPassword.length < 4) return;
+    }, "History was not cleared."),
+    deleteAccount: guard(async () => {
+      if (accountPassword.length < 4) {
+        setNotice("Enter your password to delete the account.");
+        return;
+      }
       await api.deleteAccount(accountPassword);
       setAccountPassword("");
       await signOut();
-    },
+    }, "The account was not deleted."),
     name,
     setName,
     creating,
     setCreating,
     user,
     submitAuth,
-    signOut,
+    signOut: guard(signOut, "Sign out failed."),
     state,
     notice,
-    tick,
     connection,
     mic: micStatusFor(state, permission === "denied" || !listeningEnabled),
     recording: state === "listening",
     listeningEnabled,
     setListeningEnabled,
     foregroundService,
-    setBackground,
+    wakeModelInstalled: wakeModel,
+    setBackground: guard(setBackground, "Background listening could not be changed."),
     decision,
     voiceNote,
-    onMic,
+    onMic: guard(onMic, "The microphone could not be used."),
     onSend,
     openFromShortcut,
   };

@@ -20,3 +20,6 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): VoiceConfig {
   const model = env.VOICE_MODEL?.trim() || "";
   return { apiKey, apiBase, model };
 }
+
+// Country code added to local phone numbers (03xx..., or 10 digits starting with 3). Change it here for another country.
+export const DEFAULT_COUNTRY_CODE = "92";

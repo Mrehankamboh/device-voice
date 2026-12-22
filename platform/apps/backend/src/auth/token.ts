@@ -3,6 +3,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 export interface AuthUser {
   id: string;
   email: string;
+  /** Sign-in session id. It stays the same across refreshes, so it names one device's session. */
+  sid?: string;
 }
 
 const ACCESS_MS = 15 * 60 * 1000;
@@ -13,6 +15,7 @@ interface Claims {
   email?: string;
   typ?: string;
   jti?: string;
+  sid?: string;
   exp?: number;
 }
 
@@ -37,25 +40,32 @@ function claims(token: string, secret: string): Claims {
 }
 
 export function signAccess(user: AuthUser, secret: string, now = Date.now()): string {
-  return sign({ sub: user.id, email: user.email, typ: "access", exp: now + ACCESS_MS }, secret);
+  return sign({ sub: user.id, email: user.email, typ: "access", ...(user.sid ? { sid: user.sid } : {}), exp: now + ACCESS_MS }, secret);
 }
 
-export function signRefresh(userId: string, secret: string, now = Date.now()): { token: string; hash: string; expiresAt: Date } {
+export function signRefresh(userId: string, secret: string, now = Date.now(), sid?: string): { token: string; hash: string; expiresAt: Date } {
   const jti = randomBytes(16).toString("hex");
-  const token = sign({ sub: userId, typ: "refresh", jti, exp: now + REFRESH_MS }, secret);
+  const token = sign({ sub: userId, typ: "refresh", jti, ...(sid ? { sid } : {}), exp: now + REFRESH_MS }, secret);
   return { token, hash: hashToken(token), expiresAt: new Date(now + REFRESH_MS) };
 }
 
 export function readAccess(token: string, secret: string): AuthUser {
   const parsed = claims(token, secret);
   if (parsed.typ !== "access" || !parsed.sub || !parsed.email) throw new Error("bad token");
-  return { id: parsed.sub, email: parsed.email };
+  return { id: parsed.sub, email: parsed.email, ...(parsed.sid ? { sid: parsed.sid } : {}) };
 }
 
-export function readRefresh(token: string, secret: string): { userId: string } {
+/** When an access token stops working, in milliseconds since the epoch. Throws on a bad token. */
+export function accessExpiry(token: string, secret: string): number {
+  const parsed = claims(token, secret);
+  if (parsed.typ !== "access") throw new Error("bad token");
+  return parsed.exp as number;
+}
+
+export function readRefresh(token: string, secret: string): { userId: string; sid?: string } {
   const parsed = claims(token, secret);
   if (parsed.typ !== "refresh" || !parsed.sub) throw new Error("bad token");
-  return { userId: parsed.sub };
+  return { userId: parsed.sub, ...(parsed.sid ? { sid: parsed.sid } : {}) };
 }
 
 export function hashToken(token: string): string {

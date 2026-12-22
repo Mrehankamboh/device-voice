@@ -82,8 +82,22 @@ async function headlines(fetchImpl: typeof fetch): Promise<string> {
   return titles.length ? `Latest world headlines: ${titles.join(" | ")}` : "";
 }
 
+const LOOKUP_PREFIX = /^(?:please\s+)?(?:look\s*up|google|find out(?: about)?|search(?: the web)?(?: for)?)\s+/i;
+
+/**
+ * True when the user plainly asked for a public lookup: "look up …", "search for …", weather, or news.
+ * Only these reach a public site while data sharing is off (see FREE_TIER_NOTICE in ai/privacy.ts).
+ */
+export function explicitLookup(question: string): boolean {
+  const text = question.trim();
+  if (!text) return false;
+  if (LOOKUP_PREFIX.test(text)) return true;
+  if (/\b(news|headlines?|khabar|khabrein)\b/i.test(text) || /خبر/.test(text)) return true;
+  return /\b(weather|mausam|forecast|temperature)\b/i.test(text) || /موسم/.test(text);
+}
+
 export async function publicInfo(question: string, fetchImpl: typeof fetch = fetch): Promise<string> {
-  const text = question.trim().slice(0, 200);
+  const text = question.trim().replace(LOOKUP_PREFIX, "").slice(0, 200);
   if (!text) return "";
   try {
     if (/\b(news|headlines?|khabar|khabrein)\b/i.test(text) || /خبر/.test(text)) return await headlines(fetchImpl);

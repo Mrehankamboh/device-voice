@@ -58,11 +58,43 @@ export function languageFromText(text: string): Language {
   return "en";
 }
 
+/** Model-proposed edits that change saved data. They wait for a yes, like save_memory. */
+export const MODEL_CONFIRM_TOOLS = new Set(["update_memory", "update_note", "update_reminder"]);
+
+// Real secret shapes only. A bare word such as "pin this note" or "change my password" is not a secret.
+const SECRET_PATTERNS: RegExp[] = [
+  /\b(?:password|passcode|passwd|pwd)\b\s*(?:is|was|=|:)\s*\S+/i,
+  /\b(?:password|passcode|passwd)\b\s+(?=\S*[\d!@#$%^&*])\S{4,}/i,
+  /\b(?:atm\s+|card\s+)?pin(?:\s*(?:code|number))?\b\s*(?:is|was|=|:)?\s*\d{3,8}\b/i,
+  /\bcvv2?\b\s*(?:is|=|:)?\s*\d{3,4}\b/i,
+  /\b(?:one[- ]time code|otp|verification code|security code)\b\s*(?:is|=|:)?\s*\d{4,8}\b/i,
+  /\b(?:api[ _-]?key|secret[ _-]?key|private[ _-]?key|access[ _-]?token|auth[ _-]?token)\b\s*(?:is|=|:)?\s*\S+/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /AIza[0-9A-Za-z_-]{10,}/,
+  /AQ\.[0-9A-Za-z_-]{10,}/,
+  /\b(?:sk|rk)[-_](?:live[-_]|test[-_]|proj[-_])?[0-9A-Za-z]{16,}\b/,
+  /\bgh[pousr]_[0-9A-Za-z]{20,}\b/,
+  /\bxox[abpr]-[0-9A-Za-z-]{10,}\b/,
+  /\b(?:\d[ -]?){13,19}\b/,
+];
+
 export function containsSecret(text: string): boolean {
-  return /password|passcode|api key|private key|cvv|one-time code|\bpin\b/i.test(text)
-    || /AIza[0-9A-Za-z_-]{10,}/.test(text)
-    || /AQ\.[0-9A-Za-z_-]{10,}/.test(text)
-    || /\b(?:\d[ -]?){13,19}\b/.test(text);
+  return SECRET_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+const SHELL_CHARS = /[|&;<>`$]/;
+const SHELL_WORDS = /\b(cmd|powershell|pwsh|bash)\b/i;
+const DRIVE_PATH = /[a-z]:\\/i;
+
+/** Only arguments that name a program or address are checked for shell syntax. Note text, titles and search words are data. */
+function shellSafe(tool: string, key: string, text: string): boolean {
+  if (tool === "open_app" && key === "name") return !SHELL_CHARS.test(text) && !SHELL_WORDS.test(text) && !DRIVE_PATH.test(text);
+  if (tool === "open_url" && key === "url") {
+    // The query string may hold "&" and words like "bash"; only the address part before it is checked.
+    const head = text.split(/[?#]/)[0];
+    return !SHELL_CHARS.test(head) && !DRIVE_PATH.test(head) && !/\s/.test(head);
+  }
+  return true;
 }
 
 export function validateArgs(tool: string, raw: Record<string, unknown>): Record<string, string> {
@@ -78,7 +110,7 @@ export function validateArgs(tool: string, raw: Record<string, unknown>): Record
     const text = value.trim();
     if (rule.values && !rule.values.includes(text)) throw new Error("That choice is not allowed.");
     if ((rule.min && text.length < rule.min) || (rule.max && text.length > rule.max)) throw new Error("That detail is not valid.");
-    if (/[|&;<>`$]/.test(text) || /[a-z]:\\/i.test(text) || /\b(cmd|powershell|pwsh|bash)\b/i.test(text)) throw new Error("That action is not allowed.");
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text) || !shellSafe(tool, key, text)) throw new Error("That action is not allowed.");
     args[key] = text;
   }
   if (tool === "open_url") {
@@ -90,8 +122,21 @@ export function validateArgs(tool: string, raw: Record<string, unknown>): Record
   return args;
 }
 
+const REDIRECT_PATH = /^\/(?:url|redirect|redir|out|outgoing|away|exit|link|leave|goto|r)(?:\/|$)/i;
+
+/** True when an allowlisted address is really a jump to another site, such as https://www.google.com/url?q=https://evil.example */
+export function looksLikeRedirect(url: URL): boolean {
+  if (REDIRECT_PATH.test(url.pathname)) return true;
+  for (const value of url.searchParams.values()) {
+    // searchParams has already decoded once; a second layer of encoding is caught by the %3a form.
+    if (/^\s*(?:https?:|\/\/|https?%3a|javascript:|data:|file:)/i.test(value)) return true;
+  }
+  return false;
+}
+
 export function urlNeedsConfirm(url: string): boolean {
-  return !OPEN_HOSTS.has(new URL(url).hostname);
+  const parsed = new URL(url);
+  return !OPEN_HOSTS.has(parsed.hostname) || looksLikeRedirect(parsed);
 }
 
 export function appNeedsConfirm(name: string): boolean {
@@ -106,17 +151,65 @@ function clean(text: string): string {
   return text.trim().toLowerCase().replace(/[.?!]+$/g, "");
 }
 
-function dueFrom(title: string, now: Date): { title: string; dueAt: string } {
-  const tomorrow = /\stomorrow$/i.test(title);
-  const due = new Date(now);
-  const name = title.replace(/\s+tomorrow$/i, "");
-  if (tomorrow) {
-    due.setDate(due.getDate() + 1);
-    due.setHours(9, 0, 0, 0);
+const RELATIVE = /(?:^|\s)in\s+(\d{1,4}|an?|one|half an)\s+(minutes?|mins?|hours?|hrs?)\b/i;
+const DAY = /(?:^|\s)(tomorrow|today|tonight)\b/i;
+const AT_TIME = /(?:^|\s)at\s+(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?![\w:])/i;
+const BARE_TIME = /(?:^|\s)(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)(?!\w)/i;
+
+/**
+ * Reads the time out of a spoken reminder, in this computer's local time:
+ * "at 5pm", "at 5:30", "at 17:00", "in 20 minutes", "tomorrow at 9", "tomorrow".
+ * A time that has already passed today moves to tomorrow. With no time, the reminder is due in an hour.
+ */
+export function dueFrom(title: string, now: Date): { title: string; dueAt: string } {
+  let name = ` ${title.trim()} `;
+  let due: Date | null = null;
+  const relative = RELATIVE.exec(name);
+  if (relative) {
+    const raw = relative[1].toLowerCase();
+    const amount = raw === "half an" ? 0.5 : /^(an?|one)$/.test(raw) ? 1 : Number(raw);
+    const minutes = /^h/i.test(relative[2]) ? amount * 60 : amount;
+    due = new Date(now.getTime() + minutes * 60_000);
+    name = name.replace(relative[0], " ");
   } else {
-    due.setMinutes(due.getMinutes() + 60);
+    const day = DAY.exec(name);
+    const dayWord = day ? day[1].toLowerCase() : "";
+    if (day) name = name.replace(day[0], " ");
+    const time = AT_TIME.exec(name) || BARE_TIME.exec(name);
+    let hour = -1;
+    let minute = 0;
+    let meridiem = "";
+    if (time) {
+      hour = Number(time[1]);
+      minute = time[2] ? Number(time[2]) : 0;
+      meridiem = (time[3] || "").replace(/\./g, "").toLowerCase();
+      const valid = minute <= 59 && (meridiem ? hour >= 1 && hour <= 12 : hour <= 23);
+      if (valid) {
+        name = name.replace(time[0], " ");
+        if (meridiem === "pm" && hour < 12) hour += 12;
+        if (meridiem === "am" && hour === 12) hour = 0;
+        if (!meridiem && dayWord === "tonight" && hour < 12) hour += 12;
+      } else {
+        hour = -1;
+      }
+    }
+    if (hour < 0 && dayWord === "tomorrow") hour = 9;
+    if (hour < 0 && dayWord === "tonight") hour = 20;
+    if (hour >= 0) {
+      due = new Date(now);
+      if (dayWord === "tomorrow") due.setDate(due.getDate() + 1);
+      due.setHours(hour, minute, 0, 0);
+      if (due.getTime() <= now.getTime()) {
+        const later = new Date(due.getTime() + 12 * 60 * 60_000);
+        // "at 5" said at 2 pm means 5 pm, not 5 am tomorrow.
+        if (!meridiem && hour < 12 && later.getTime() > now.getTime() && later.getDate() === due.getDate()) due = later;
+        else due.setDate(due.getDate() + 1);
+      }
+    }
   }
-  return { title: name, dueAt: due.toISOString() };
+  if (!due) due = new Date(now.getTime() + 60 * 60_000);
+  const cleaned = name.replace(/\s+/g, " ").trim().replace(/\s+(?:at|on|by)$/i, "").replace(/[,;:]+$/g, "").trim();
+  return { title: cleaned || title.trim(), dueAt: due.toISOString() };
 }
 
 export function detectIntent(text: string, now = new Date()): ToolCall | "confirm" | "cancel" | null {

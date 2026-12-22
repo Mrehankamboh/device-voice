@@ -1,13 +1,14 @@
-import { BadRequestException, Body, Controller, Delete, Get, Module, Param, Patch, Post } from "@nestjs/common";
-import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsString, MinLength } from "class-validator";
+import { BadRequestException, Body, Controller, Delete, Get, Module, Param, Patch, Post, Query } from "@nestjs/common";
+import { ApiBearerAuth, ApiQuery, ApiTags } from "@nestjs/swagger";
+import { IsString, MaxLength, MinLength } from "class-validator";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
 import { ToolsService } from "./tools.service";
 
-class NoteDto {
+export class NoteDto {
   @IsString()
   @MinLength(1)
+  @MaxLength(1000)
   body!: string;
 }
 
@@ -18,8 +19,10 @@ class NotesController {
   constructor(private readonly tools: ToolsService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthUser) {
-    return this.tools.listNotes(user.id);
+  @ApiQuery({ name: "limit", required: false, description: "Page size, 1 to 100. Leave out for every note." })
+  @ApiQuery({ name: "cursor", required: false, description: "Id of the last note of the previous page." })
+  list(@CurrentUser() user: AuthUser, @Query("limit") limit?: string, @Query("cursor") cursor?: string) {
+    return this.tools.listNotes(user.id, { limit, cursor });
   }
 
   @Post()

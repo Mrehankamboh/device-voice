@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Module, Put } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsBoolean, IsIn, IsOptional, IsString, MinLength } from "class-validator";
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
 import { PrismaService } from "../prisma/prisma.service";
@@ -15,15 +15,18 @@ class SettingsDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
+  @MaxLength(80)
   voiceName?: string;
 
   @IsOptional()
   @IsString()
   @MinLength(2)
+  @MaxLength(8)
   language?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(60)
   model?: string;
 
   @IsOptional()

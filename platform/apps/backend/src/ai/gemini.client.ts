@@ -1,4 +1,12 @@
-import { assertFreeModel, QUOTA_MESSAGE, type FreeModel } from "./gemini.config";
+import {
+  assertFreeModel,
+  FAILED_MESSAGE,
+  GEMINI_STREAM_TIMEOUT_MS,
+  GEMINI_TIMEOUT_MS,
+  QUOTA_MESSAGE,
+  TIMEOUT_MESSAGE,
+  type FreeModel,
+} from "./gemini.config";
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -38,6 +46,10 @@ function quotaError(status: number, detail: string): boolean {
   return status === 429 || /resource_exhausted|quota|rate limit/i.test(detail);
 }
 
+export function isTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+}
+
 async function call(
   model: FreeModel,
   apiKey: string,
@@ -45,6 +57,7 @@ async function call(
   contents: GeminiTurn[],
   stream: boolean,
   fetchImpl: FetchLike,
+  signal: AbortSignal,
 ): Promise<Response> {
   return fetchImpl(endpoint(model, stream), {
     method: "POST",
@@ -53,6 +66,7 @@ async function call(
       "x-goog-api-key": apiKey,
     },
     body: body(system, contents),
+    signal,
   });
 }
 
@@ -63,14 +77,26 @@ export async function completeGemini(input: {
   contents: GeminiTurn[];
   fetchImpl?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  /** Called before each retry. Return false when the free-tier budget has no room, and no retry is sent. */
+  beforeRetry?: () => boolean;
 }): Promise<string> {
   const model = assertFreeModel(input.model);
   const fetchImpl = input.fetchImpl ?? fetch;
   const sleep = input.sleep ?? sleepDefault;
+  const timeoutMs = input.timeoutMs ?? GEMINI_TIMEOUT_MS;
   let lastDetail = "";
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const response = await call(model, input.apiKey, input.system, input.contents, false, fetchImpl);
-    const detail = await response.text();
+    if (attempt > 0 && input.beforeRetry && !input.beforeRetry()) throw new Error(QUOTA_MESSAGE);
+    let response: Response;
+    let detail: string;
+    try {
+      response = await call(model, input.apiKey, input.system, input.contents, false, fetchImpl, AbortSignal.timeout(timeoutMs));
+      detail = await response.text();
+    } catch (error) {
+      if (isTimeout(error)) throw new Error(TIMEOUT_MESSAGE);
+      throw new Error(FAILED_MESSAGE);
+    }
     if (response.ok) {
       const payload = JSON.parse(detail) as { modelVersion?: string; candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
       return textOf(payload, model).trim();
@@ -87,10 +113,10 @@ export async function completeGemini(input: {
       await sleep(400 * (attempt + 1));
       continue;
     }
-    throw new Error("Gemini could not answer on the free tier.");
+    throw new Error(FAILED_MESSAGE);
   }
   if (quotaError(429, lastDetail)) throw new Error(QUOTA_MESSAGE);
-  throw new Error("Gemini could not answer on the free tier.");
+  throw new Error(FAILED_MESSAGE);
 }
 
 export async function* streamGemini(input: {
@@ -99,19 +125,31 @@ export async function* streamGemini(input: {
   system: string;
   contents: GeminiTurn[];
   fetchImpl?: FetchLike;
+  timeoutMs?: number;
 }): AsyncGenerator<string> {
   const model = assertFreeModel(input.model);
-  const response = await call(model, input.apiKey, input.system, input.contents, true, input.fetchImpl ?? fetch);
+  const signal = AbortSignal.timeout(input.timeoutMs ?? GEMINI_STREAM_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await call(model, input.apiKey, input.system, input.contents, true, input.fetchImpl ?? fetch, signal);
+  } catch (error) {
+    throw new Error(isTimeout(error) ? TIMEOUT_MESSAGE : FAILED_MESSAGE);
+  }
   if (!response.ok || !response.body) {
-    const detail = await response.text();
+    const detail = await response.text().catch(() => "");
     if (quotaError(response.status, detail)) throw new Error(QUOTA_MESSAGE);
-    throw new Error("Gemini could not answer on the free tier.");
+    throw new Error(FAILED_MESSAGE);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
   while (true) {
-    const chunk = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      throw new Error(isTimeout(error) || signal.aborted ? TIMEOUT_MESSAGE : FAILED_MESSAGE);
+    }
     if (chunk.done) break;
     pending += decoder.decode(chunk.value, { stream: true });
     const lines = pending.split("\n");

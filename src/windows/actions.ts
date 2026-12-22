@@ -3,7 +3,9 @@ import {
   assertTypeable,
   assertWebUrl,
   chooseClick,
+  isKnownSite,
   knownExe,
+  NeedsConfirm,
   parseAppName,
   parseVolume,
   resolveShortcut,
@@ -60,6 +62,9 @@ export async function runWindowsTool(
   }
   if (name === "open_url") {
     const url = assertWebUrl(String(args.url ?? ""));
+    if (!isKnownSite(url)) {
+      throw new NeedsConfirm(`Open ${new URL(url).hostname}? That site isn't on the usual list. Say yes to open it.`, url);
+    }
     await io.openUrl(url);
     return { spoken: "Opened the link." };
   }
@@ -70,7 +75,6 @@ export async function runWindowsTool(
     const point = chooseClick(
       before.map((node) => annotateNode(node)),
       text,
-      typeof args.x === "number" && typeof args.y === "number" ? { x: args.x, y: args.y } : undefined,
     );
     await io.click(point.x, point.y);
     await io.uiDump();

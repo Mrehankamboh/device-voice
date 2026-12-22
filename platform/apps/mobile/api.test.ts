@@ -30,9 +30,15 @@ test("Android signs in, syncs the phone, chats, and stores a reminder", async ()
   assert.ok(rows.some((item) => item.id === reminder.id));
   const history = await api.history();
   assert.ok(history.some((item) => item.id === turn.conversationId));
+  // Piper and whisper.cpp are optional on the PC: accept either the "not installed" path or a real result.
   const spoken = await api.speak("Ready.");
-  assert.equal(spoken.engine, "device");
-  await assert.rejects(() => api.transcribe(wavFromPcm(new Int16Array(1600), 16000)), /whisper\.cpp/);
+  assert.ok(spoken.engine === "device" || (spoken.engine === "piper" && spoken.audio.byteLength > 0));
+  try {
+    const heard = await api.transcribe(wavFromPcm(new Int16Array(1600), 16000));
+    assert.equal(typeof heard.text, "string");
+  } catch (error) {
+    assert.match(String(error), /whisper\.cpp/);
+  }
 });
 
 test("iOS uses the same local account API and does not receive a Gemini key", async () => {

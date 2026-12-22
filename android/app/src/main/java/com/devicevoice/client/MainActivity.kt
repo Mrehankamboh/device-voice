@@ -1,6 +1,7 @@
 package com.devicevoice.client
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -16,6 +17,7 @@ import android.view.MotionEvent
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
 
@@ -23,8 +25,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var recognizer: SpeechRecognizer? = null
     private var speaker: TextToSpeech? = null
     private var askedRuntime = false
-    private var askedOverlay = false
-    private var askedBattery = false
+    private var overlayDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +42,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) recognizer?.stopListening()
             true
         }
+        findViewById<Button>(R.id.wake).setOnClickListener { toggleWake(reply) }
     }
 
     override fun onResume() {
@@ -53,6 +55,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        overlayDialog?.dismiss()
         recognizer?.destroy()
         speaker?.shutdown()
         super.onDestroy()
@@ -63,7 +66,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ensureWake()
     }
 
+    /** Hey Nova runs unless the user turned it off (notification Stop or the button here). */
+    private fun wakeWanted(): Boolean = !WakeService.prefs(this).getBoolean(WakeService.USER_OFF, false)
+
+    private fun showWakeState() {
+        findViewById<Button>(R.id.wake).text = if (wakeWanted()) "Turn off Hey Nova" else "Turn on Hey Nova"
+    }
+
+    private fun toggleWake(reply: TextView) {
+        if (wakeWanted()) {
+            WakeService.prefs(this).edit()
+                .putBoolean(WakeService.USER_OFF, true)
+                .putBoolean(WakeService.WAKE, false)
+                .apply()
+            stopService(Intent(this, WakeService::class.java))
+            reply.text = "Hey Nova is off. The Mic button and typing still work."
+            showWakeState()
+            return
+        }
+        WakeService.prefs(this).edit().putBoolean(WakeService.USER_OFF, false).apply()
+        askedRuntime = false
+        reply.text = "Hey Nova is on. Say Hey Nova, then your command."
+        ensureWake()
+    }
+
     private fun ensureWake() {
+        showWakeState()
+        if (!wakeWanted()) return
         val needed = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.RECORD_AUDIO
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.READ_CONTACTS
@@ -71,7 +100,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             needed += Manifest.permission.POST_NOTIFICATIONS
         }
         val reply = findViewById<TextView>(R.id.reply)
-        if (needed.isNotEmpty()) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             reply.text = "Allow the microphone and notifications. Then Hey Nova works after you leave this screen."
             if (!askedRuntime) {
                 askedRuntime = true
@@ -79,15 +108,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
             return
         }
-        startForegroundService(Intent(this, WakeService::class.java))
-        if (!Settings.canDrawOverlays(this) && !askedOverlay) {
-            askedOverlay = true
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        if (needed.isNotEmpty() && !askedRuntime) {
+            askedRuntime = true
+            requestPermissions(needed.toTypedArray(), 1)
+        }
+        try {
+            startForegroundService(Intent(this, WakeService::class.java))
+        } catch (_: Exception) {
+            reply.text = "Android did not let Hey Nova start. Close and open Voice to try again."
+            return
+        }
+        getSystemService(NotificationManager::class.java).cancel(BootReceiver.NOTIFICATION)
+        val prefs = WakeService.prefs(this)
+        if (!Settings.canDrawOverlays(this) && !prefs.getBoolean(ASKED_OVERLAY, false)) {
+            prefs.edit().putBoolean(ASKED_OVERLAY, true).apply()
+            askOverlay()
             return
         }
         val power = getSystemService(POWER_SERVICE) as PowerManager
-        if (!power.isIgnoringBatteryOptimizations(packageName) && !askedBattery) {
-            askedBattery = true
+        if (!power.isIgnoringBatteryOptimizations(packageName) && !prefs.getBoolean(ASKED_BATTERY, false)) {
+            prefs.edit().putBoolean(ASKED_BATTERY, true).apply()
             try {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             } catch (_: Exception) {
@@ -95,10 +135,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    /** Asked once. Without it Android blocks Hey Nova from opening WhatsApp or the dialer while Voice is closed. */
+    private fun askOverlay() {
+        if (overlayDialog?.isShowing == true) return
+        overlayDialog = AlertDialog.Builder(this)
+            .setTitle("Let Hey Nova open apps")
+            .setMessage(
+                "Turn on \"Display over other apps\" for Voice. Android needs it so Hey Nova can show the orb and " +
+                    "open WhatsApp, YouTube or the dialer while Voice is closed. Without it, Voice shows a notification " +
+                    "you tap instead."
+            )
+            .setPositiveButton("Open settings") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
     private fun runCommand(text: String, reply: TextView) {
         reply.text = "Working."
         Assistant.run(this, text) { spoken ->
             runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
                 reply.text = spoken
                 speaker?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "voice")
             }
@@ -115,18 +176,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             reply.text = "Voice recognition is not available. Type instead."
             return
         }
-        startService(Intent(this, WakeService::class.java).setAction(WakeService.ACTION_PAUSE))
+        wakeAction(WakeService.ACTION_PAUSE)
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(bundle: Bundle?) {
                     val spoken = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                     if (spoken.isNotBlank()) runCommand(spoken, reply)
-                    resumeWake()
+                    wakeAction(WakeService.ACTION_RESUME)
                 }
                 override fun onError(error: Int) {
                     reply.text = "I did not hear that. Hold to talk again, or type."
-                    resumeWake()
+                    wakeAction(WakeService.ACTION_RESUME)
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -145,7 +206,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun resumeWake() {
-        startService(Intent(this, WakeService::class.java).setAction(WakeService.ACTION_RESUME))
+    /** Pause or resume Hey Nova around the Mic button, but never start it when the user turned it off. */
+    private fun wakeAction(action: String) {
+        if (!wakeWanted()) return
+        try {
+            startService(Intent(this, WakeService::class.java).setAction(action))
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        private const val ASKED_OVERLAY = "askedOverlay"
+        private const val ASKED_BATTERY = "askedBattery"
     }
 }

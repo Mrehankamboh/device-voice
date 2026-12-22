@@ -7,7 +7,8 @@
     "start": "expo start",
     "web": "expo start --web --host 127.0.0.1 --port 8081",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test platform.test.ts api.test.ts"
+    "test": "tsx --test platform.test.ts api.offline.test.ts",
+    "test:api": "tsx --test api.test.ts"
   },
   "dependencies": {
     "@expo/metro-runtime": "~4.0.1",

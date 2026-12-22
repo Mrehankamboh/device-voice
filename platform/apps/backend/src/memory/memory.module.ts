@@ -1,14 +1,16 @@
-import { BadRequestException, Body, Controller, Delete, Get, Module, Param, Patch, Post } from "@nestjs/common";
-import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
-import { IsString, MinLength } from "class-validator";
+import { BadRequestException, Body, Controller, Delete, Get, Module, Param, Patch, Post, Query } from "@nestjs/common";
+import { ApiBearerAuth, ApiQuery, ApiTags } from "@nestjs/swagger";
+import { IsString, MaxLength, MinLength } from "class-validator";
 import { CurrentUser } from "../common/current-user";
 import type { AuthUser } from "../auth/token";
+import { pageArgs } from "../common/pagination";
 import { PrismaService } from "../prisma/prisma.service";
 import { containsSecret } from "../tools/catalog";
 
-class MemoryDto {
+export class MemoryDto {
   @IsString()
   @MinLength(1)
+  @MaxLength(500)
   note!: string;
 }
 
@@ -19,8 +21,10 @@ class MemoryController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthUser) {
-    return this.prisma.userMemory.findMany({ where: { userId: user.id }, orderBy: { createdAt: "desc" } });
+  @ApiQuery({ name: "limit", required: false, description: "Page size, 1 to 100. Leave out for every memory." })
+  @ApiQuery({ name: "cursor", required: false, description: "Id of the last memory of the previous page." })
+  list(@CurrentUser() user: AuthUser, @Query("limit") limit?: string, @Query("cursor") cursor?: string) {
+    return this.prisma.userMemory.findMany({ where: { userId: user.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], ...pageArgs({ limit, cursor }) });
   }
 
   @Post()

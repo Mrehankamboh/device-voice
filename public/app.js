@@ -7,11 +7,11 @@ const text = document.getElementById("text");
 const stop = document.getElementById("stop");
 const pair = document.getElementById("pair");
 const pairOut = document.getElementById("pair-out");
+const forget = document.getElementById("forget");
 
 const langEn = document.getElementById("lang-en");
 const langUr = document.getElementById("lang-ur");
 const SpeechApi = window.SpeechRecognition || window.webkitSpeechRecognition;
-const HINT = /\b(open|kholo|khol|notepad|calculator|chrome|edge|settings|volume|time|waqt|explorer|song|call)\b|کھولو|کھول|نوٹ|کروم|والیوم|وقت|گانا|یوٹیوب|موسم|کال/i;
 
 let chatAbort = null;
 let recorder = null;
@@ -46,10 +46,26 @@ function silenceDecision(listening, quietMs, spoken) {
   return { listening: false, send: value };
 }
 
+const JSON_POST = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+
 async function stopSpeaking() {
   window.speechSynthesis?.cancel();
   chatAbort?.abort();
-  await fetch("/api/stop", { method: "POST" });
+  try {
+    await fetch("/api/stop", JSON_POST);
+  } catch {
+    /* the server may be restarting; nothing to stop */
+  }
+}
+
+// After a server restart the old session cookie is refused. Reload once to get a new one.
+function sessionLost(response) {
+  if (response.status !== 401) return false;
+  if (sessionStorage.getItem("voice-reloaded") === "1") return false;
+  sessionStorage.setItem("voice-reloaded", "1");
+  setState("idle", "Reconnecting…");
+  window.setTimeout(() => window.location.reload(), 600);
+  return true;
 }
 
 function replyLang(text) {
@@ -107,13 +123,10 @@ langEn.addEventListener("click", () => pickLang("en-IN"));
 langUr.addEventListener("click", () => pickLang("ur-PK"));
 showLang();
 
+// Use the recognizer's top result. Picking a lower alternative because it contains a command word
+// turned ordinary speech into calls and app launches.
 function bestAlternative(result) {
-  let chosen = result[0]?.transcript || "";
-  for (let i = 0; i < result.length; i++) {
-    const line = result[i].transcript || "";
-    if (HINT.test(line)) return line;
-  }
-  return chosen;
+  return result[0]?.transcript || "";
 }
 
 talk.addEventListener("pointerdown", (event) => {
@@ -128,13 +141,28 @@ talk.addEventListener("pointerleave", () => {
 
 pair.addEventListener("click", async () => {
   pairOut.textContent = "Starting pairing…";
-  const response = await fetch("/api/pair/start", { method: "POST" });
-  const body = await response.json();
-  if (!response.ok) {
+  try {
+    const response = await fetch("/api/pair/start", JSON_POST);
+    if (sessionLost(response)) return;
+    const body = await response.json();
+    if (!response.ok) {
+      pairOut.textContent = "Pairing didn't start.";
+      return;
+    }
+    pairOut.textContent = `Code ${body.code}\n${body.host}:${body.port}\n${body.fingerprint}`;
+  } catch {
     pairOut.textContent = "Pairing didn't start.";
-    return;
   }
-  pairOut.textContent = `Code ${body.code}\n${body.host}:${body.port}\n${body.fingerprint}`;
+});
+
+forget.addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/pair/revoke", JSON_POST);
+    if (sessionLost(response)) return;
+    pairOut.textContent = response.ok ? "Paired phones were forgotten." : "Couldn't forget paired phones.";
+  } catch {
+    pairOut.textContent = "Couldn't forget paired phones.";
+  }
 });
 
 async function beginTalk() {
@@ -215,7 +243,7 @@ function openRecognizer() {
   rec.lang = urdu ? urduHear : "en-IN";
   rec.interimResults = true;
   rec.continuous = true;
-  rec.maxAlternatives = 5;
+  rec.maxAlternatives = 1;
   let failed = "";
   rec.onresult = (event) => {
     let interim = "";
@@ -315,8 +343,9 @@ async function endTalk(sendAudio) {
   const wav = encodeWav(flatten(current.chunks), current.rate);
   await current.context.close();
   setState("thinking", "Thinking");
-  const response = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
-  const body = await response.json();
+  const response = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav }).catch(() => null);
+  if (response && sessionLost(response)) return;
+  const body = response ? await response.json().catch(() => ({})) : {};
   if (!body.text) {
     setState("idle", body.error === "recognizer_unavailable" ? "Voice recognition isn't available. Type instead." : "Hold to talk");
     return;
@@ -337,16 +366,28 @@ async function ask(value) {
     body: JSON.stringify({ text: value }),
     signal: chatAbort.signal,
   }).catch(() => null);
-  if (!response || !response.body) {
+  if (!response) {
+    item.textContent = "I couldn't reach the assistant. Is it still running?";
     setState("idle", "Hold to talk");
     return;
   }
+  if (sessionLost(response)) {
+    item.textContent = "The assistant restarted. Reconnecting…";
+    return;
+  }
+  const type = response.headers.get("content-type") || "";
+  if (!response.ok || !response.body || !type.includes("text/event-stream")) {
+    item.textContent = "I couldn't answer that.";
+    setState("idle", "Hold to talk");
+    return;
+  }
+  sessionStorage.removeItem("voice-reloaded");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   setState("speaking", "Speaking");
   while (true) {
-    const { done, value: chunk } = await reader.read();
+    const { done, value: chunk } = await reader.read().catch(() => ({ done: true, value: undefined }));
     if (done) break;
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split("\n");
@@ -354,7 +395,12 @@ async function ask(value) {
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed.startsWith("data:")) continue;
-      const payload = JSON.parse(trimmed.slice(5));
+      let payload;
+      try {
+        payload = JSON.parse(trimmed.slice(5));
+      } catch {
+        continue;
+      }
       if (payload.delta) item.textContent += payload.delta;
       if (payload.replace) item.textContent = payload.replace;
       if (payload.error) item.textContent = "I couldn't answer that.";

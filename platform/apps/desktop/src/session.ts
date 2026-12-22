@@ -479,7 +479,23 @@ export function usePreviewSession() {
   const wakeAbort = useRef<AbortController | null>(null);
   const [profile, setProfile] = useState<{ id: string; name: string; email: string } | null>(null);
 
+  const problemRef = useRef("");
+
+  function showProblem(message: string) {
+    problemRef.current = message;
+    setNotice(message);
+  }
+
   async function refresh() {
+    try {
+      await loadState();
+    } catch (error) {
+      setConnection("offline");
+      showProblem(error instanceof Error && error.message ? error.message : "The local backend could not be reached.");
+    }
+  }
+
+  async function loadState() {
     if (!window.desktop) {
       setConnection("offline");
       setWake("Wake word runs in the desktop app.");
@@ -489,12 +505,21 @@ export function usePreviewSession() {
     setConnection(status.connected ? "connected" : "offline");
     setProfile(status.user);
     setListeningEnabled(status.listening);
+    setStartup(status.startup);
+    setWake(status.wake.reason);
+    if (!status.connected) {
+      showProblem(status.problem || "The local backend is offline.");
+      return;
+    }
+    if (problemRef.current) {
+      const cleared = problemRef.current;
+      problemRef.current = "";
+      setNotice((current) => (current === cleared ? "" : current));
+    }
     if (window.desktop.settings) {
       const saved = await window.desktop.settings();
       if (saved.language === "auto" || saved.language === "en" || saved.language === "ur" || saved.language === "hi") setLanguageState(saved.language);
     }
-    setStartup(status.startup);
-    setWake(status.wake.reason);
     setVoiceNote(status.voice.piper ? "Piper is ready." : "Speaking with the female Windows voice.");
     const saved = await window.desktop.reminders();
     setReminders(saved.rows);
@@ -504,9 +529,8 @@ export function usePreviewSession() {
     setNotes(await window.desktop.notes());
     const past = await window.desktop.history();
     const latest = past[0];
-    const threads = window.desktop.conversation
-      ? (await Promise.all(past.slice(0, 6).map((item) => window.desktop!.conversation(item.id)))).filter((item) => item && item.messages)
-      : [];
+    const desktop = window.desktop;
+    const threads = (await Promise.all(past.slice(0, 6).map((item) => desktop.conversation(item.id)))).filter((item) => item && item.messages);
     const source = threads.length
       ? threads.flatMap((item) => item!.messages).sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).slice(-24)
       : past.flatMap((item) => item.messages);
@@ -514,7 +538,7 @@ export function usePreviewSession() {
       id: `${latest?.id || "chat"}-${index}`,
       role: message.role === "assistant" ? "assistant" as const : "user" as const,
       text: message.text,
-      at: "createdAt" in message && message.createdAt ? formatClock(new Date(message.createdAt)) : "",
+      at: message.createdAt ? formatClock(new Date(message.createdAt)) : "",
     }));
     if (lines.length) setMessages(lines);
   }
@@ -835,11 +859,19 @@ export function usePreviewSession() {
     },
     deleteAccount: async () => {
       if (!window.desktop || accountPassword.length < 4) return;
-      await window.desktop.deleteAccount(accountPassword);
+      try {
+        await window.desktop.deleteAccount(accountPassword);
+      } catch (error) {
+        setNotice(error instanceof Error && error.message ? error.message : "The account could not be deleted.");
+        return;
+      }
       setAccountPassword("");
       setProfile(null);
       setMessages([]);
       setConnection("offline");
+      setNotice("Account deleted.");
+      // The window signs in to the local sample account again; if that fails, refresh shows why.
+      await refresh();
     },
     setLanguage: async (next: "auto" | "en" | "ur" | "hi") => {
       setLanguageState(next);

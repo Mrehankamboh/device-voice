@@ -14,6 +14,52 @@ function Start-MenuRoots {
   )
 }
 
+# Shells, script hosts, and admin consoles. Mirrors BLOCKED_APPS in src/windows/policy.ts.
+$BlockedNames = @(
+  '\bcommand prompt\b', '\bcmd\b', '\bpowershell\b', '\bpwsh\b', '\bterminal\b', '^run$',
+  '\bregistry editor\b', '\bregedit\b', '\bregedt32\b', '\btask scheduler\b', '\bcomputer management\b',
+  '\bservices\b', '\bmmc\b', '\bgroup policy\b', '\blocal security policy\b', '\bwindows script host\b',
+  '\bwscript\b', '\bcscript\b', '\bbash\b', '\bwsl\b', '\bubuntu\b', '\bdebian\b', '\bkali\b',
+  '\bwindows tools\b', '\badministrative tools\b', '\bsystem configuration\b', '\bmsconfig\b', '^uninstall'
+)
+$BlockedTargets = @(
+  'cmd.exe', 'powershell.exe', 'powershell_ise.exe', 'pwsh.exe', 'wt.exe', 'windowsterminal.exe',
+  'regedit.exe', 'regedt32.exe', 'mmc.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe', 'bash.exe',
+  'wsl.exe', 'wslg.exe', 'msconfig.exe', 'taskschd.msc'
+)
+
+function Test-BlockedName([string]$name) {
+  $key = ($name.ToLowerInvariant() -replace '[^\p{L}\p{N}]+', ' ').Trim()
+  foreach ($pattern in $BlockedNames) {
+    if ($key -match $pattern) { return $true }
+  }
+  return $false
+}
+
+function Test-BlockedTarget([string]$target) {
+  if (-not $target) { return $false }
+  $leaf = [System.IO.Path]::GetFileName($target).ToLowerInvariant()
+  if ($BlockedTargets -contains $leaf) { return $true }
+  if ($leaf -match '^(ubuntu|debian|kali|opensuse|sles).*\.exe$') { return $true }
+  if ($leaf -match '\.(msc|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|hta)$') { return $true }
+  return $false
+}
+
+$script:LnkShell = $null
+function Get-LnkTarget([string]$lnk) {
+  try {
+    if (-not $script:LnkShell) { $script:LnkShell = New-Object -ComObject WScript.Shell }
+    return [string]$script:LnkShell.CreateShortcut($lnk).TargetPath
+  } catch {
+    return ""
+  }
+}
+
+function Test-BlockedShortcut([string]$lnk) {
+  if (Test-BlockedName ([System.IO.Path]::GetFileNameWithoutExtension($lnk))) { return $true }
+  return Test-BlockedTarget (Get-LnkTarget $lnk)
+}
+
 function Assert-Shortcut([string]$lnk) {
   if ($lnk -notmatch '(?i)\.lnk$') { throw "not a shortcut" }
   $full = [System.IO.Path]::GetFullPath($lnk)
@@ -23,6 +69,7 @@ function Assert-Shortcut([string]$lnk) {
   }
   if (-not $allowed) { throw "shortcut outside start menu" }
   if (-not (Test-Path -LiteralPath $full)) { throw "missing shortcut" }
+  if (Test-BlockedShortcut $full) { throw "shortcut refused" }
   return $full
 }
 
@@ -230,7 +277,10 @@ switch ([string]$req.cmd) {
     foreach ($root in (Start-MenuRoots)) {
       if (-not (Test-Path -LiteralPath $root)) { continue }
       Get-ChildItem -LiteralPath $root -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-        $items += @{ name = $_.BaseName; lnkPath = $_.FullName }
+        # Name check here keeps the list fast; open_shortcut also checks the resolved target.
+        if (-not (Test-BlockedName $_.BaseName)) {
+          $items += @{ name = $_.BaseName; lnkPath = $_.FullName }
+        }
       }
     }
     Emit @{ shortcuts = $items }
@@ -257,6 +307,8 @@ switch ([string]$req.cmd) {
   "open_url" {
     $uri = [Uri]([string]$req.url)
     if ($uri.Scheme -ne "http" -and $uri.Scheme -ne "https") { throw "scheme" }
+    if ($uri.HostNameType -ne [System.UriHostNameType]::Dns) { throw "host" }
+    if ($uri.Host -eq "localhost" -or $uri.Host -notmatch '\.' -or $uri.Host -match '\.(localhost|local)$') { throw "host" }
     $url = $uri.AbsoluteUri
     if ($url -match '^https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}&autoplay=1$') {
       Replace-YouTube $url
@@ -271,7 +323,8 @@ switch ([string]$req.cmd) {
   }
   "dial" {
     $phone = [string]$req.phone
-    if ($phone -notmatch '^\d{10,15}$') { throw "phone" }
+    # Same rule as normalizePhone in src/reach.ts: international digits with the country code, no leading 0.
+    if ($phone -notmatch '^[1-9]\d{10,14}$') { throw "phone" }
     Start-Process "tel:+$phone" | Out-Null
     Emit @{ ok = $true }
   }

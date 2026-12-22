@@ -4,9 +4,12 @@ import { tmpdir } from "os";
 import { join } from "path";
 import {
   fileExists,
+  PIPER_TIMEOUT_MS,
   PlaybackRegistry,
+  ProcessTimeoutError,
   startProcess,
   voiceAvailability,
+  WHISPER_TIMEOUT_MS,
   whisperArgs,
 } from "./voice.engine";
 
@@ -14,11 +17,15 @@ export type MicState = "granted" | "denied" | "prompt";
 
 const WHISPER_MISSING = "whisper.cpp is not installed on this computer. Set WHISPER_BIN and WHISPER_MODEL. Cloud speech services are not used.";
 const PIPER_MISSING = "Piper is not installed for this voice. Set PIPER_BIN and PIPER_MODEL. Cloud speech services are not used.";
+export const WHISPER_SLOW = "whisper.cpp took too long to transcribe that audio and was stopped. Try a shorter recording or a smaller model.";
+export const PIPER_SLOW = "Piper took too long to speak that reply and was stopped.";
 
 @Injectable()
 export class VoiceService {
-  private readonly playback = new PlaybackRegistry();
+  readonly playback = new PlaybackRegistry();
   private readonly mics = new Map<string, MicState>();
+  whisperTimeoutMs = WHISPER_TIMEOUT_MS;
+  piperTimeoutMs = PIPER_TIMEOUT_MS;
 
   setMic(userId: string, state: MicState) {
     this.mics.set(userId, state);
@@ -53,14 +60,17 @@ export class VoiceService {
     const dir = await mkdtemp(join(tmpdir(), "voice-"));
     const file = join(dir, "speech.wav");
     await writeFile(file, audio);
-    const job = startProcess(binaries.whisperBin, whisperArgs(binaries.whisperModel, file, lang));
-    this.playback.track(userId, job.child);
+    const job = startProcess(binaries.whisperBin, whisperArgs(binaries.whisperModel, file, lang), undefined, this.whisperTimeoutMs);
+    const jobId = this.playback.track(userId, job.child, "transcribe");
     try {
       const result = await job.done;
       if (result.code !== 0) throw new ServiceUnavailableException("whisper.cpp could not transcribe that audio.");
       return { text: result.stdout.trim(), language: lang };
+    } catch (error) {
+      if (error instanceof ProcessTimeoutError) throw new ServiceUnavailableException(WHISPER_SLOW);
+      throw error;
     } finally {
-      this.playback.interrupt(userId);
+      this.playback.release(jobId);
       await rm(dir, { recursive: true, force: true });
     }
   }
@@ -72,15 +82,18 @@ export class VoiceService {
     }
     const dir = await mkdtemp(join(tmpdir(), "voice-"));
     const file = join(dir, "speech.wav");
-    const job = startProcess(binaries.piperBin, ["--model", binaries.piperModel, "--output_file", file], text);
-    this.playback.track(userId, job.child);
+    const job = startProcess(binaries.piperBin, ["--model", binaries.piperModel, "--output_file", file], text, this.piperTimeoutMs);
+    const jobId = this.playback.track(userId, job.child, "speak");
     try {
       const result = await job.done;
       if (result.code !== 0) throw new ServiceUnavailableException("Piper could not speak that reply.");
       const audio = await readFile(file);
       return audio;
+    } catch (error) {
+      if (error instanceof ProcessTimeoutError) throw new ServiceUnavailableException(PIPER_SLOW);
+      throw error;
     } finally {
-      this.playback.interrupt(userId);
+      this.playback.release(jobId);
       await rm(dir, { recursive: true, force: true });
     }
   }

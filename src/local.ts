@@ -1,7 +1,7 @@
 export type LocalAction =
   | { kind: "say"; text: string }
   | { kind: "tool"; name: string; args: Record<string, unknown> }
-  | { kind: "weather" }
+  | { kind: "weather"; place?: string }
   | { kind: "fact"; query: string }
   | { kind: "play"; query: string }
   | { kind: "call"; who: string }
@@ -106,21 +106,14 @@ export function localAction(text: string, now = new Date()): LocalAction | null 
   if (!raw) return null;
   const watch = /youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})/i.exec(raw);
   if (watch) return { kind: "play", query: `__id__${watch[1]}` };
-  if (/\b(time|waqt|baje)\b/i.test(raw) || /kitne baje/i.test(raw) || /وقت|بجے/.test(raw)) {
-    const clock = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    return { kind: "say", text: `The time is ${clock}.` };
-  }
-  if (/\b(date|tareekh|tarikh)\b/i.test(raw) || /تاریخ/.test(raw)) {
-    const day = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-    return { kind: "say", text: `Today is ${day}.` };
-  }
   if (/\b(who are you|tum kaun|aap kaun)\b/i.test(raw) || /تم کون|آپ کون/.test(raw)) {
     return {
       kind: "say",
       text: "I'm your voice assistant on this PC. I can open apps, change the YouTube song, call a saved contact, send a WhatsApp message, tell the weather, and answer a short fact.",
     };
   }
-  if (/\b(weather|mausam)\b/i.test(raw) || /موسم|मौसम/.test(raw)) return { kind: "weather" };
+  // Commands that carry free text (a message, a song, a name) run before the time/date/weather questions,
+  // so a word like "time" inside a message or a song title does not hijack the sentence.
   if (matchNext(raw)) return { kind: "play", query: "__next__" };
   const play = matchPlay(raw);
   if (play) return { kind: "play", query: play };
@@ -133,6 +126,16 @@ export function localAction(text: string, now = new Date()): LocalAction | null 
     const query = search[1].replace(/[?.!]/g, "").trim().slice(0, 160);
     if (query) return { kind: "tool", name: "open_url", args: { url: `https://www.google.com/search?q=${encodeURIComponent(query)}` } };
   }
+  if (isTimeQuestion(raw)) {
+    const clock = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return { kind: "say", text: `The time is ${clock}.` };
+  }
+  if (isDateQuestion(raw)) {
+    const day = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+    return { kind: "say", text: `Today is ${day}.` };
+  }
+  const weather = matchWeather(raw);
+  if (weather) return weather;
   const fact = matchFact(raw);
   if (fact) return { kind: "fact", query: fact };
   if ((/\b(volume|awaaz|awaz)\b/i.test(raw) || /والیوم|آواز/.test(raw)) && (/\b(up|barha|zyada|increase)\b/i.test(raw) || /بڑھا|زیادہ/.test(raw))) {
@@ -143,6 +146,77 @@ export function localAction(text: string, now = new Date()): LocalAction | null 
   }
   const app = matchOpen(raw);
   if (app) return { kind: "tool", name: "open_app", args: { name: app } };
+  return null;
+}
+
+function question(raw: string): string {
+  return raw
+    .replace(/[?.!۔؟]/g, " ")
+    .replace(/^(?:please|plz|zara|ok|okay|hey|abhi)\s+/i, "")
+    .replace(/\s+(?:please|plz|batao|bata do|bataen|batayen|bataiye|بتاؤ|بتائیں)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const TIME_QUESTIONS: RegExp[] = [
+  /^(?:the\s+|current\s+)?time(?:\s+now)?$/i,
+  /^what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:now|right now|is it))?$/i,
+  /^what\s+time\s+is\s+it(?:\s+(?:now|right now))?$/i,
+  /^(?:tell\s+me|say)\s+the\s+time$/i,
+  /^(?:abhi\s+)?(?:kya\s+)?(?:time|waqt|wakt)\s+(?:kya\s+)?(?:hai|hua|hua hai|ho gaya|hoa|he)$/i,
+  /^(?:time|waqt|wakt)\s+(?:kya|kia)$/i,
+  /^(?:abhi\s+)?kitne\s+baje(?:\s+(?:hain|hai|hen|hue|hue hain))?$/i,
+  /^time\s*(?:کیا\s*)?(?:ہے|ہوا|ہو\s*گیا)?$/,
+  /^(?:ابھی\s*)?کتنے\s*بجے\s*(?:ہیں|ہے|ہوئے)?$/,
+];
+
+const DATE_QUESTIONS: RegExp[] = [
+  /^(?:today'?s\s+)?date(?:\s+today)?$/i,
+  /^what(?:'s|\s+is)\s+(?:the\s+|today'?s\s+)?date(?:\s+today)?$/i,
+  /^what\s+(?:day|date)\s+is\s+(?:it|today)(?:\s+today)?$/i,
+  /^(?:aaj\s+)?(?:ki\s+)?(?:date|tareekh|tarikh)(?:\s+(?:kya|kia)\s+(?:hai|he))?$/i,
+  /^aaj\s+(?:kya|kia|kaunsi|konsi)\s+(?:date|tareekh|tarikh)\s+(?:hai|he)$/i,
+  /^(?:آج\s*کی\s*)?تاریخ\s*(?:کیا\s*ہے)?$/,
+  /^آج\s*کیا\s*تاریخ\s*ہے$/,
+];
+
+export function isTimeQuestion(raw: string): boolean {
+  const line = question(raw);
+  return TIME_QUESTIONS.some((pattern) => pattern.test(line));
+}
+
+export function isDateQuestion(raw: string): boolean {
+  const line = question(raw);
+  return DATE_QUESTIONS.some((pattern) => pattern.test(line));
+}
+
+export function matchWeather(raw: string): { kind: "weather"; place?: string } | null {
+  const line = question(raw);
+  const place = (value: string | undefined) => {
+    const clean = (value ?? "").replace(/\b(today|now|right now|aaj)\b/gi, " ").replace(/\s+/g, " ").trim();
+    return clean && clean.length <= 60 && /^[\p{L}\p{N} .,'-]+$/u.test(clean) ? clean : undefined;
+  };
+  const withPlace = (value: string | undefined) => {
+    const where = place(value);
+    return where ? { kind: "weather" as const, place: where } : { kind: "weather" as const };
+  };
+  if (/^(?:aaj\s+ka\s+|آج\s*کا\s*)?(?:weather|mausam|موسم)(?:\s+(?:today|now|kya hai|kaisa hai|kaisa he|kesa hai|کیسا ہے|کیا ہے|\S+ ہے|بتا\S*))?$/i.test(line)) return { kind: "weather" };
+  if (/^(?:what(?:'s|\s+is)|how(?:'s|\s+is))\s+the\s+weather(?:\s+like)?(?:\s+(?:today|now|outside))?$/i.test(line)) return { kind: "weather" };
+  const asked = /^(?:what(?:'s|\s+is)|how(?:'s|\s+is))\s+the\s+weather(?:\s+like)?\s+(?:in|at|for)\s+(.+)$/i.exec(line);
+  if (asked) return withPlace(asked[1]);
+  const named = /^weather\s+(?:in|of|for|at)\s+(.+)$/i.exec(line);
+  if (named) return withPlace(named[1]);
+  const urdu = /^(.+?)\s+(?:ka|mein|main)\s+mausam(?:\s+(?:kya hai|kaisa hai|kesa hai))?$/i.exec(line);
+  if (urdu && !/^aaj$/i.test(urdu[1])) return withPlace(urdu[1]);
+  return null;
+}
+
+export type ConfirmAnswer = "yes" | "no" | null;
+
+export function confirmAnswer(text: string): ConfirmAnswer {
+  const line = text.toLowerCase().replace(/[?.!,۔؟]/g, " ").replace(/\s+/g, " ").trim();
+  if (/^(?:yes|yeah|yep|yup|ok|okay|sure|haan|han|haa|haan ji|ji|jee|ji haan|ji han|jee haan|send|send it|haan bhejo|bhej do|call|call karo|do it|go ahead|confirm|open|open it|ہاں|جی|جی ہاں|ہاں جی|بھیج دو)$/.test(line)) return "yes";
+  if (/^(?:no|nope|nah|cancel|cancel it|stop|don't|do not|nahi|nahin|nai|na|mat|mat karo|mat bhejo|rehne do|rehnay do|نہیں|نہ|رہنے دو|مت بھیجو)$/.test(line)) return "no";
   return null;
 }
 
@@ -187,11 +261,6 @@ function matchPlay(raw: string): string | null {
 
 function matchReach(raw: string): LocalAction | null {
   if (/\b(song|gaana|gana|youtube|music)\b/i.test(raw)) return null;
-  if (/\b(call|dial|phone)\b/i.test(raw)) {
-    const phone = raw.replace(/[^\d+]/g, " ").replace(/\s+/g, "");
-    const direct = /^(?:call|dial|phone)?(\d{10,15})$/i.exec(phone.replace(/^(?:call|dial|phone)/i, ""));
-    if (direct) return { kind: "call", who: direct[1] };
-  }
   const chat = matchChat(raw);
   if (chat) return { kind: "chat", who: chat };
   const wa =
@@ -203,14 +272,17 @@ function matchReach(raw: string): LocalAction | null {
     const message = wa[2].replace(/^(?:saying|say|that|message|likho|bhejo|karo)\s+/i, "").replace(/\s+\b(bhejo|likho)$/i, "").trim();
     if (who && message) return { kind: "whatsapp", who, message: message.slice(0, 400) };
   }
+  // A call needs an explicit call verb: "call X", "dial X", "X ko call karo", "X ko phone karo/lagao".
+  // The word "phone" alone (for example "phone number ... save karo") never dials.
+  const line = raw.replace(/[?.!۔؟]+$/g, "").trim();
   const call =
-    /^(?:please\s+)?(?:call|dial|phone)\s+(.+)$/i.exec(raw) ||
-    /^(.+?)\s+ko\s+(?:call|phone|dial)\s+karo$/i.exec(raw) ||
-    /^(.+?)\s+ko\s+phone\s+lagao$/i.exec(raw) ||
-    /^(.+?)\s+dial\s+karo$/i.exec(raw) ||
-    /^(.+?)\s+(?:call|phone)\s+karo$/i.exec(raw);
+    /^(?:please\s+)?(?:call|dial)\s+(.+)$/i.exec(line) ||
+    /^(.+?)\s+ko\s+(?:call|phone|dial)\s+(?:karo|kardo|kar do|lagao|milao)$/i.exec(line) ||
+    /^(.+?)\s+dial\s+karo$/i.exec(line) ||
+    /^(.+?)\s+(?:call|phone)\s+(?:karo|kardo|kar do|lagao|milao)$/i.exec(line);
   if (!call) return null;
-  const who = call[1].replace(/\b(please|ko)\b/gi, " ").replace(/\s+/g, " ").trim();
+  let who = call[1].replace(/\b(please|ko)\b/gi, " ").replace(/\s+/g, " ").trim();
+  if (/^\+?\d[\d\s().-]*$/.test(who)) who = who.replace(/[\s().-]/g, "");
   if (!who) return null;
   return { kind: "call", who: who.slice(0, 80) };
 }

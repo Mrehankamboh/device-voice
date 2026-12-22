@@ -76,8 +76,13 @@ function clip(text: string): string | null {
   return sentence.length > 320 ? `${sentence.slice(0, 317)}...` : sentence;
 }
 
-export async function weatherLine(fetchImpl: LookupFetch = fetch): Promise<string> {
-  const body = await readAllowed("https://wttr.in/?format=%l:+%C,+%t", fetchImpl);
+export function weatherUrl(place?: string): string {
+  const where = place ? encodeURIComponent(place.trim().slice(0, 60)) : "";
+  return `https://wttr.in/${where}?format=%l:+%C,+%t`;
+}
+
+export async function weatherLine(fetchImpl: LookupFetch = fetch, place?: string): Promise<string> {
+  const body = await readAllowed(weatherUrl(place), fetchImpl);
   return readWeather(body);
 }
 

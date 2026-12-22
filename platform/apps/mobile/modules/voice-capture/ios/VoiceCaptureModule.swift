@@ -24,6 +24,16 @@ public class VoiceCaptureModule: Module {
       self.recording = false
     }
 
+    // Deletes a recording made by recordWav once it has been uploaded. Only files this module wrote are touched.
+    Function("deleteRecording") { (path: String) -> Bool in
+      let url = URL(fileURLWithPath: path)
+      let tmp = FileManager.default.temporaryDirectory.standardizedFileURL.path
+      let name = url.lastPathComponent
+      guard url.deletingLastPathComponent().standardizedFileURL.path == tmp,
+            name.hasPrefix("speech-"), name.hasSuffix(".wav") else { return false }
+      return (try? FileManager.default.removeItem(at: url)) != nil
+    }
+
     AsyncFunction("requestPermission") { (promise: Promise) in
       AVAudioSession.sharedInstance().requestRecordPermission { allowed in
         promise.resolve(allowed)
@@ -76,7 +86,7 @@ public class VoiceCaptureModule: Module {
     }
     engine.stop()
     input.removeTap(onBus: 0)
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("speech.wav")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString).wav")
     try writeWav(samples, to: url)
     return url.path
   }
