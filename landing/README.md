@@ -2,7 +2,7 @@
 
 Landing page for the Voice assistant. Glass layout with the Voice orb, features, privacy, how it works, start steps, FAQ, and a full-screen footer.
 
-Live page: https://heynovavoice.vercel.app
+Live page: https://voiceaiassistant.vercel.app
 
 Wake word on this page: Hey Nova.
 
