@@ -209,4 +209,6 @@ The run that produced those results is written up in [docs/phase-7.md](docs/phas
 
 ## Landing page
 
-The Voice landing page is in `landing/`. From that folder, run `node server.cjs` and open http://127.0.0.1:4173.
+The Voice landing page is in `landing/`. Live page: https://heynovavoice.vercel.app
+
+From that folder, run `node server.cjs` and open http://127.0.0.1:4173.
