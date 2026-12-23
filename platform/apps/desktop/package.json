@@ -1,14 +1,16 @@
 {
   "name": "@voice/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "electron": "electron electron/main.cjs",
     "build": "vite build",
-    "pack": "vite build && electron-builder --win nsis dir",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "pack": "vite build && node packaging/stage-backend.cjs && electron-builder --win nsis",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "stage:backend": "node packaging/stage-backend.cjs",
+    "release": "node packaging/release.cjs"
   },
   "dependencies": {
     "@voice/shared-types": "0.1.0",
@@ -32,7 +34,7 @@
     "electronDist": "../../node_modules/electron/dist",
     "asar": true,
     "directories": {
-      "output": "release"
+      "output": "release/${version}"
     },
     "files": [
       "electron/**/*",
@@ -41,16 +43,29 @@
     ],
     "win": {
       "target": [
-        "nsis",
-        "dir"
+        "nsis"
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "icon": "packaging/icon.png"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowElevation": false,
-      "allowToChangeInstallationDirectory": true
-    }
-  }
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Voice-${version}-windows-x64-setup.${ext}",
+      "shortcutName": "Voice",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "extraResources": [
+      {
+        "from": "build/backend",
+        "to": "backend"
+      }
+    ]
+  },
+  "description": "Voice, a local voice assistant for Windows",
+  "author": "Mrehankamboh"
 }

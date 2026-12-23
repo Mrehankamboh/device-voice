@@ -3,6 +3,8 @@ const fs = require("fs");
 const path = require("path");
 
 const root = __dirname;
+// The same download redirects Vercel serves, read from vercel.json.
+const redirects = new Map((JSON.parse(fs.readFileSync(path.join(root, "vercel.json"), "utf8")).redirects || []).map((r) => [r.source, r.destination]));
 const types = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -17,6 +19,11 @@ http.createServer((req, res) => {
   } catch {
     res.writeHead(400);
     res.end("Bad request");
+    return;
+  }
+  if (redirects.has(url)) {
+    res.writeHead(302, { location: redirects.get(url) });
+    res.end();
     return;
   }
   const file = path.join(root, url === "/" ? "index.html" : url);

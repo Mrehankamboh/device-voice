@@ -93,8 +93,46 @@ async function waitFor(check, ms) {
   return false;
 }
 
+// An installed copy carries the service in resources/backend (see packaging/stage-backend.cjs).
+function bundledBackend() {
+  const dir = process.resourcesPath ? path.join(process.resourcesPath, "backend") : "";
+  return dir && fs.existsSync(path.join(dir, "run.cjs")) ? dir : "";
+}
+
+function serviceDataDir() {
+  const { app } = require("electron");
+  return path.join(app.getPath("userData"), "service");
+}
+
+function startBundled(dir) {
+  const data = serviceDataDir();
+  fs.mkdirSync(data, { recursive: true });
+  const logFile = fs.openSync(path.join(data, "service.log"), "a");
+  const env = { ...cleanEnv(), ELECTRON_RUN_AS_NODE: "1", VOICE_DATA: data, NODE_ENV: "production" };
+  const child = spawn(process.execPath, [path.join(dir, "run.cjs")], {
+    cwd: data,
+    env,
+    windowsHide: true,
+    stdio: ["ignore", logFile, logFile, "ipc"],
+  });
+  fs.closeSync(logFile);
+  child.on("error", () => {});
+  return child;
+}
+
 async function boot() {
   if (await healthy()) return true;
+  const bundled = bundledBackend();
+  if (bundled) {
+    if (!(await portOpen(3040)) && !alive(apiChild)) {
+      apiChild = startBundled(bundled);
+      apiChild.on("exit", () => {
+        apiChild = null;
+      });
+    }
+    // The first start creates the database, which takes longer.
+    return waitFor(healthy, 120000);
+  }
   const root = platformRoot();
   if (!root) return false;
   if (!(await portOpen(5432)) && !alive(dbChild)) {
@@ -123,4 +161,27 @@ function ensureLocalBackend() {
   return pending;
 }
 
-module.exports = { ensureLocalBackend, platformRoot };
+// Asks the bundled service to stop its database cleanly before the app exits.
+function stopLocalBackend() {
+  const child = apiChild;
+  if (!alive(child) || typeof child.send !== "function") return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve();
+    }, 8000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      child.send({ cmd: "stop" });
+    } catch {
+      clearTimeout(timer);
+      child.kill();
+      resolve();
+    }
+  });
+}
+
+module.exports = { ensureLocalBackend, stopLocalBackend, platformRoot, bundledBackend };

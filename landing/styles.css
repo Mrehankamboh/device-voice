@@ -1727,6 +1727,155 @@ details[open] .plus::after { transform: rotate(0deg); }
 .ticker-row span { color: #dfe4f5; }
 .footer-base { border-top-color: rgba(255, 255, 255, 0.1); }
 
+/* ---------- Download ---------- */
+#download::before { background: radial-gradient(700px 320px at 50% 36%, rgba(90, 120, 255, 0.13), transparent 70%); }
+
+.dl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.dl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  padding: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: 24px;
+  background: var(--panel) padding-box, var(--edge) border-box;
+  box-shadow: var(--depth);
+  transition: transform 0.5s var(--ease), box-shadow 0.5s var(--ease), background 0.5s var(--ease);
+}
+
+.dl-card:hover {
+  transform: translateY(-5px);
+  background: var(--panel) padding-box, var(--edge-hot) border-box;
+  box-shadow: var(--depth), 0 34px 70px -34px rgba(124, 92, 255, 0.55);
+}
+
+.dl-head { display: flex; align-items: center; gap: 0.9rem; }
+
+.dl-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 50px;
+  height: 50px;
+  border: 1px solid transparent;
+  border-radius: 15px;
+  background:
+    linear-gradient(160deg, rgba(40, 60, 110, 0.9), rgba(30, 22, 60, 0.9)) padding-box,
+    var(--edge-hot) border-box;
+  box-shadow: 0 8px 22px -10px rgba(125, 211, 252, 0.55);
+}
+
+.dl-icon svg { width: 24px; height: 24px; fill: none; stroke: #bfe9ff; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+
+.dl-kicker {
+  margin: 0 0 0.15rem;
+  color: #9fb4ff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.dl-card h3 { margin: 0; font-size: 1.45rem; letter-spacing: -0.03em; }
+
+.dl-desc { margin: 0; color: var(--muted); font-size: 0.96rem; line-height: 1.6; }
+
+.dl-btn { align-self: flex-start; gap: 0.6rem; }
+.dl-btn svg { width: 18px; height: 18px; }
+.dl-btn:hover svg { transform: translateY(2px); }
+
+.dl-meta { margin: -0.35rem 0 0; color: rgba(160, 168, 188, 0.8); font-size: 0.82rem; }
+
+.dl-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.dl-row-main { display: flex; flex-direction: column; gap: 1.1rem; }
+
+.dl-qr { display: grid; justify-items: center; gap: 0.45rem; margin: 0; }
+
+.dl-qr img {
+  display: block;
+  width: 104px;
+  height: 104px;
+  padding: 8px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2), 0 16px 34px -16px rgba(167, 139, 250, 0.8);
+}
+
+.dl-qr figcaption { color: var(--muted); font-size: 0.74rem; }
+
+.dl-steps {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.2rem 0 0;
+  padding: 1.1rem 1.15rem;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  background: rgba(6, 7, 14, 0.55);
+  counter-reset: dl;
+  list-style: none;
+}
+
+.dl-steps li {
+  position: relative;
+  padding-left: 2.1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+  counter-increment: dl;
+}
+
+.dl-steps li::before {
+  content: counter(dl);
+  position: absolute;
+  top: 0.05rem;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(125, 211, 252, 0.25), rgba(167, 139, 250, 0.3));
+  color: #e4e8ff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.dl-steps b { color: var(--ink); font-weight: 600; }
+.dl-steps em { color: #d9ccff; font-style: normal; font-weight: 600; }
+
+.dl-steps code,
+.dl-note a {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.82em;
+}
+
+.dl-steps code {
+  padding: 0.1rem 0.4rem;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #cfe9ff;
+  word-break: break-all;
+}
+
+.dl-note { margin-top: 1.6rem; color: var(--muted); font-size: 0.86rem; text-align: center; }
+.dl-note a { color: #bfe9ff; text-decoration: underline; text-underline-offset: 3px; }
+.faq-body a { color: #bfe9ff; text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 920px) {
+  .dl-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 620px) {
+  .dl-card { padding: 1.3rem; }
+  .dl-qr { display: none; }
+  .dl-btn { align-self: stretch; justify-content: center; }
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
   .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }

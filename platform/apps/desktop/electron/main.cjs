@@ -7,7 +7,7 @@ const os = require("os");
 const path = require("path");
 const { run, APPS, openByName, namedTargetAllowed, knownSiteUrl } = require("./registry.cjs");
 const api = require("./api.cjs");
-const { ensureLocalBackend } = require("./local-server.cjs");
+const { ensureLocalBackend, stopLocalBackend } = require("./local-server.cjs");
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -646,4 +646,13 @@ ipcMain.handle("assistant:speak", guard((text) => {
 
 app.on("window-all-closed", (event) => {
   event.preventDefault();
+});
+
+// Let the bundled service shut its database down before Voice exits.
+let serviceStopped = false;
+app.on("will-quit", (event) => {
+  if (serviceStopped) return;
+  event.preventDefault();
+  serviceStopped = true;
+  stopLocalBackend().finally(() => app.quit());
 });

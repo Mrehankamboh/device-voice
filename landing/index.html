@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#05060b" />
     <title>Voice | Say Hey Nova</title>
     <link rel="icon" href="orb.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="styles.css?v=23" />
+    <link rel="stylesheet" href="styles.css?v=24" />
     <script>
       (function (root) {
         if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("motion");
@@ -56,10 +56,10 @@
           <a href="#features">Features</a>
           <a href="#privacy">Privacy</a>
           <a href="#how-it-works">How It Works</a>
-          <a href="#start">Start</a>
+          <a href="#download">Download</a>
           <a href="#faq">FAQ</a>
         </nav>
-        <a class="btn btn-primary btn-sm nav-cta" href="#start">Get Voice</a>
+        <a class="btn btn-primary btn-sm nav-cta" href="#download">Download</a>
         <button class="menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav">
           <span class="menu-lines" aria-hidden="true"></span>
           <span class="menu-label">Menu</span>
@@ -78,8 +78,8 @@
             Speak, then pause. The orb from the Voice window appears, the work runs, and the orb goes away. The microphone button still works.
           </p>
           <div class="hero-actions" data-rise style="--i: 3">
-            <a class="btn btn-primary btn-lg magnetic" href="#start">
-              Start Voice
+            <a class="btn btn-primary btn-lg magnetic" href="#download">
+              Download Voice
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" /></svg>
             </a>
             <a class="btn btn-ghost btn-lg magnetic" href="#how-it-works">See how it works</a>
@@ -329,6 +329,68 @@
         <p class="wrap fine how-note" data-rise>Language can be Auto, English, Urdu, or Hindi. The spoken voice on this PC is English.</p>
       </section>
 
+      <section class="section download" id="download" aria-labelledby="download-title">
+        <div class="wrap center-head">
+          <p class="eyebrow" data-rise>Download</p>
+          <h2 id="download-title" data-split>Get Voice on your laptop and your phone.</h2>
+          <p class="lede" data-rise>Both apps are free. Install Voice on Windows, then add the phone app if you want Hey Nova on Android too.</p>
+        </div>
+        <div class="wrap dl-grid">
+          <article class="dl-card reveal" style="--i: 0" aria-labelledby="dl-win-title">
+            <div class="dl-head">
+              <span class="dl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM12 4.2 21 3v8.5h-9zM3 12.9h7.5V20L3 18.9zM12 12.9h9V21l-9-1.3z" /></svg></span>
+              <div>
+                <p class="dl-kicker">Laptop and desktop</p>
+                <h3 id="dl-win-title">Voice for Windows</h3>
+              </div>
+            </div>
+            <p class="dl-desc">The full assistant with Hey Nova, the orb, notes, reminders, and history. Its local service and database come inside the installer, so nothing else needs to be installed.</p>
+            <a class="btn btn-primary btn-lg magnetic dl-btn" href="/download/windows" download>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 17h12" /></svg>
+              Download for Windows
+            </a>
+            <p class="dl-meta">Windows 10 or 11, 64-bit · installs for your account only, no admin prompt</p>
+            <ol class="dl-steps">
+              <li><b>Run the installer.</b> Open <code>Voice-windows-x64-setup.exe</code> from your downloads.</li>
+              <li><b>If Windows warns you,</b> click <em>More info</em>, then <em>Run anyway</em>. The app is not code-signed yet.</li>
+              <li><b>Finish the setup.</b> Voice adds a desktop icon and a Start menu entry.</li>
+              <li><b>Open Voice.</b> The first start sets up its local database, which can take a minute.</li>
+            </ol>
+          </article>
+
+          <article class="dl-card reveal" style="--i: 1" aria-labelledby="dl-android-title">
+            <div class="dl-head">
+              <span class="dl-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></svg></span>
+              <div>
+                <p class="dl-kicker">Phone</p>
+                <h3 id="dl-android-title">Voice for Android</h3>
+              </div>
+            </div>
+            <p class="dl-desc">Hey Nova on your phone. It opens apps and sites, answers weather and short facts, and starts a call or a WhatsApp chat with a saved contact.</p>
+            <div class="dl-row">
+              <div class="dl-row-main">
+                <a class="btn btn-primary btn-lg magnetic dl-btn" href="/download/android" download>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 17h12" /></svg>
+                  Download the APK
+                </a>
+                <p class="dl-meta">Android 8.0 or newer · not on the Play Store yet</p>
+              </div>
+              <figure class="dl-qr">
+                <img src="qr-android.svg" width="104" height="104" alt="QR code that opens the Android download" />
+                <figcaption>Scan with your phone</figcaption>
+              </figure>
+            </div>
+            <ol class="dl-steps">
+              <li><b>Get the file on the phone.</b> Scan the code, or open this page on the phone and tap the button.</li>
+              <li><b>Open</b> <code>Voice-android.apk</code> from the download notification.</li>
+              <li><b>If Android asks,</b> allow your browser to install unknown apps, then tap <em>Install</em>.</li>
+              <li><b>Open Voice</b> and allow the microphone. Tap the notification to turn on Hey Nova.</li>
+            </ol>
+          </article>
+        </div>
+        <p class="wrap dl-note reveal">Checksums for both files are in <a href="/download/checksums">SHA256SUMS.txt</a>. To update, install the new version over the old one. Your notes and settings stay.</p>
+      </section>
+
       <section class="section start" id="start" aria-labelledby="start-title">
         <div class="wrap center-head">
           <p class="eyebrow" data-rise>Start</p>
@@ -421,7 +483,7 @@
             </details>
             <details class="reveal" style="--i: 7">
               <summary>Is there a phone app?<span class="plus" aria-hidden="true"></span></summary>
-              <div class="faq-body"><p>Yes. A matching phone app can be installed from the Voice APK on this computer.</p></div>
+              <div class="faq-body"><p>Yes, for Android 8.0 or newer. Download the APK from the <a href="#download">Download</a> section and install it on the phone. It runs on its own and does not need the PC.</p></div>
             </details>
           </div>
         </div>
@@ -435,8 +497,8 @@
             <p class="eyebrow" data-rise>Voice</p>
             <h2 data-split>Say Hey Nova.<br /><span class="grad">Then speak.</span></h2>
             <p class="lede" data-rise>A Windows assistant that listens on this computer and answers in a female voice.</p>
-            <a class="btn btn-primary btn-lg magnetic" href="#start">
-              Start Voice
+            <a class="btn btn-primary btn-lg magnetic" href="#download">
+              Download Voice
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11m-4-4 4 4-4 4" /></svg>
             </a>
           </div>
@@ -458,6 +520,7 @@
             <a href="#features">Features</a>
             <a href="#privacy">Privacy</a>
             <a href="#how-it-works">How It Works</a>
+            <a href="#download">Download</a>
             <a href="#start">Start</a>
             <a href="#faq">FAQ</a>
           </nav>

@@ -134,13 +134,15 @@ Paths for those programs belong in `.env` (`WHISPER_BIN`, `WHISPER_MODEL`, `PIPE
 
 ### Windows installer
 
-From `platform/apps/desktop`, after the API is running:
+From `platform/apps/desktop`:
 
 ```bat
-npm run pack
+npm run release
 ```
 
-electron-builder writes an unsigned NSIS installer. SmartScreen may warn on first launch. The app does not download updates. Install a newer build by running the new installer on this computer. `release/` is gitignored, so installers are not in the GitHub repo.
+This writes `release/v<version>/` at the repo root: the Windows installer, the Android APK, fixed-name copies of both, and `SHA256SUMS.txt`. The installer carries the API and a private PostgreSQL database, so the PC it is installed on needs no Node.js, database, or project folder. Its data lives in `%APPDATA%\@voice\desktop\service`.
+
+The installer is unsigned, so SmartScreen warns on first launch (More info, then Run anyway). The app does not download updates. Install a newer build by running the new installer. `release/` is gitignored. How the files reach the site's download buttons is in [docs/RELEASING.md](docs/RELEASING.md).
 
 The window loads packaged files from `app://voice/`. Context isolation stays on, Node stays out of the page, and new windows are blocked.
 
