@@ -63,7 +63,7 @@ object PhoneActions {
      * contacts tie, the caller asks which one instead of guessing. Call this off the main thread.
      */
     fun findContact(context: Context, name: String): ContactMatch {
-        val want = normalizeName(name)
+        val want = Names.normalize(name)
         if (want.isEmpty()) return ContactMatch.None
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
@@ -84,8 +84,8 @@ object PhoneActions {
                 val display = if (nameIndex >= 0) it.getString(nameIndex).orEmpty() else ""
                 val number = if (numberIndex >= 0) it.getString(numberIndex).orEmpty() else ""
                 if (display.isBlank() || number.isBlank()) continue
-                val key = normalizeName(display)
-                val score = scoreName(key, want)
+                val key = Names.normalize(display)
+                val score = Names.score(key, want)
                 if (score == 0 || score < bestScore) continue
                 if (score > bestScore) {
                     bestScore = score
@@ -284,20 +284,5 @@ object PhoneActions {
         } catch (_: SecurityException) {
             false
         }
-    }
-
-    private fun normalizeName(raw: String): String {
-        return raw.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
-    }
-
-    /** 100 exact name, 80 the spoken words begin the name (first name), 60 every spoken word is a whole word of it, else 0. */
-    private fun scoreName(got: String, want: String): Int {
-        if (got.isEmpty()) return 0
-        if (got == want) return 100
-        val gotWords = got.split(' ')
-        val wantWords = want.split(' ')
-        if (wantWords.size <= gotWords.size && gotWords.subList(0, wantWords.size) == wantWords) return 80
-        if (wantWords.all { it in gotWords }) return 60
-        return 0
     }
 }

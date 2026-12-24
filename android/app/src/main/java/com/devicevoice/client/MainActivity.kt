@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.MotionEvent
@@ -43,6 +42,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             true
         }
         findViewById<Button>(R.id.wake).setOnClickListener { toggleWake(reply) }
+        findViewById<Button>(R.id.language).setOnClickListener {
+            val next = Listen.language(this).next()
+            Listen.setLanguage(this, next)
+            showLanguage()
+            reply.text = when (next) {
+                Language.AUTO -> "Listening in English, and in Urdu or Hindi when the phone can tell which you speak. Replies are in English."
+                else -> "Listening in ${next.label}. Replies are in English."
+            }
+        }
+        showLanguage()
+    }
+
+    private fun showLanguage() {
+        findViewById<Button>(R.id.language).text = "Language: ${Listen.language(this).label}"
     }
 
     override fun onResume() {
@@ -181,7 +194,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(bundle: Bundle?) {
-                    val spoken = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    val spoken = Hearing.pick(Listen.guesses(bundle))
                     if (spoken.isNotBlank()) runCommand(spoken, reply)
                     wakeAction(WakeService.ACTION_RESUME)
                 }
@@ -197,12 +210,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
-            val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            }
-            speech.startListening(listen)
+            speech.startListening(Listen.intent(this, preferOffline = false, command = true))
         }
     }
 

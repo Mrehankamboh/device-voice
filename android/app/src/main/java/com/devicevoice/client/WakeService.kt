@@ -16,7 +16,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -169,8 +168,8 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(bundle: Bundle?) = heard(textOf(bundle))
-                override fun onPartialResults(bundle: Bundle?) = partial(textOf(bundle))
+                override fun onResults(bundle: Bundle?) = heard(Listen.guesses(bundle))
+                override fun onPartialResults(bundle: Bundle?) = partial(Listen.guesses(bundle).firstOrNull().orEmpty())
                 override fun onError(error: Int) = failed(error)
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -182,30 +181,30 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun textOf(bundle: Bundle?): String {
-        return bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-    }
-
     /**
      * Partial results only show the orb when the wake phrase starts. They never run a command:
      * "Hey Nova call Ali" may still be growing into "... on WhatsApp".
      */
     private fun partial(raw: String) {
         if (!alive || paused || !armed || stage != Stage.WAKE) return
-        if (afterHeyNova(raw) != null) showOrb()
+        if (Hearing.afterWake(raw) != null) showOrb()
     }
 
-    /** A final result. Every path out of here either runs a command (which re-arms after the reply) or re-arms now. */
-    private fun heard(raw: String) {
+    /**
+     * A final result: every guess the recognizer made, best first. Every path out of here either
+     * runs a command (which re-arms after the reply) or re-arms now.
+     */
+    private fun heard(guesses: List<String>) {
         if (!alive || paused || !armed) return
         armed = false
+        val silent = guesses.all { it.isBlank() }
         if (stage == Stage.WAKE) {
-            val rest = afterHeyNova(raw)
+            val rest = Hearing.wakeCommand(guesses)
             if (rest == null) {
                 // Speech that is not for Nova, or nothing at all. A partial may have shown the orb: take it down.
-                if (raw.isBlank()) misses += 1 else misses = 0
+                if (silent) misses += 1 else misses = 0
                 hideOrb()
-                schedule(if (raw.isBlank()) backoff() else 250)
+                schedule(if (silent) backoff() else 250)
                 return
             }
             misses = 0
@@ -220,14 +219,14 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             return
         }
         stage = Stage.WAKE
-        if (raw.isBlank()) {
+        if (silent) {
             hideOrb()
             schedule(400)
             return
         }
         misses = 0
         turn += 1
-        finish(raw, turn)
+        finish(Hearing.pick(guesses), turn)
     }
 
     private fun failed(error: Int) {
@@ -252,6 +251,10 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 backoff()
             }
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 900L
+            // The microphone permission was taken away: retrying every half second would only drain the battery.
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 30_000L
+            // The recognizer asked Voice to slow down.
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> 5_000L
             else -> 450L
         }
         schedule(delay)
@@ -347,13 +350,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 }
                 return@postDelayed
             }
-            val listen = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-            }
+            val listen = Listen.intent(this, preferOffline, stage == Stage.COMMAND)
             try {
                 armed = true
                 speech.startListening(listen)
@@ -469,10 +466,4 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
-}
-
-private fun afterHeyNova(raw: String): String? {
-    val text = raw.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim()
-    val found = Regex("^hey nova(?:\\s+(.*))?$").find(text) ?: return null
-    return found.groupValues.getOrNull(1)?.trim().orEmpty()
 }

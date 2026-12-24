@@ -22,7 +22,7 @@ object Heard {
 
     fun clean(text: String): String {
         return devanagariToUrdu(text)
-            .replace(Regex("(?i)^hey\\s+nova\\b[,.]?\\s*"), "")
+            .let { line -> Hearing.afterWake(line)?.takeIf { it.isNotEmpty() } ?: line }
             .replace(Regex("یوٹیوب\\s*کھول\\S*|يونيوب"), "youtube kholo")
             .replace(Regex("^(?:یوٹیم|یوٹیوب|youtube)[?؟.!]*$", RegexOption.IGNORE_CASE), "youtube kholo")
             .replace(Regex("اگلا\\s*گانا|اگلی\\s*گانا|گانا\\s*بدل\\S*"), "next song")
@@ -45,6 +45,9 @@ object Heard {
             .replace(Regex("\\s+"), " ")
             .trim()
     }
+
+    /** Hindi letters become Urdu letters, so both are matched by the same patterns. Other text is unchanged. */
+    fun script(text: String): String = devanagariToUrdu(text)
 
     private fun devanagariToUrdu(text: String): String {
         if (!Regex("[\\u0900-\\u097F]").containsMatchIn(text)) return text

@@ -21,6 +21,9 @@ sealed class Command {
 }
 
 object Commands {
+    private const val FALLBACK = "I can open apps, play a YouTube song, call a contact, open a WhatsApp chat, tell the weather, and answer a short fact."
+    private const val LISTENING = "I'm listening."
+
     private val sites = listOf(
         Regex("(?i)\\bgoogle maps\\b|\\bmaps\\b") to ("https://maps.google.com" to "Maps"),
         Regex("(?i)\\byoutube\\b|یوٹیوب") to ("https://www.youtube.com" to "YouTube"),
@@ -43,7 +46,7 @@ object Commands {
 
     fun parse(text: String): Command {
         val raw = Heard.clean(text)
-        if (raw.isBlank()) return Command.Say("I'm listening.")
+        if (raw.isBlank()) return Command.Say(LISTENING)
         val watch = Regex("youtube\\.com/watch\\?v=([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE).find(raw)
         if (watch != null) return Command.Play("__id__${watch.groupValues[1]}")
         if (Regex("(?i)\\b(time|waqt|baje)\\b|kitne baje|وقت|بجے").containsMatchIn(raw)) {
@@ -82,7 +85,13 @@ object Commands {
         if (volumeWord && Regex("(?i)\\b(up|barha|zyada|increase)\\b|بڑھا|زیادہ").containsMatchIn(raw)) return Command.Volume(true)
         if (volumeWord && Regex("(?i)\\b(down|kam|decrease|lower)\\b|کم کرو|کم کر").containsMatchIn(raw)) return Command.Volume(false)
         matchOpen(raw)?.let { return Command.OpenApp(it) }
-        return Command.Say("I can open apps, play a YouTube song, call a contact, open a WhatsApp chat, tell the weather, and answer a short fact.")
+        return Command.Say(FALLBACK)
+    }
+
+    /** True when [text] is a command Voice knows, not the "I can open apps..." fallback. */
+    fun understands(text: String): Boolean {
+        val command = parse(text)
+        return !(command is Command.Say && (command.text == FALLBACK || command.text == LISTENING))
     }
 
     private fun isNext(raw: String): Boolean {

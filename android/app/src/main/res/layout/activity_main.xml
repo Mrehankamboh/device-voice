@@ -57,14 +57,29 @@
             android:textColor="#172000" />
     </LinearLayout>
 
-    <Button
-        android:id="@+id/wake"
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:backgroundTint="#1c2118"
-        android:text="Turn off Hey Nova"
-        android:textColor="#f3f6ee" />
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/wake"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:backgroundTint="#1c2118"
+            android:text="Turn off Hey Nova"
+            android:textColor="#f3f6ee" />
+
+        <Button
+            android:id="@+id/language"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#1c2118"
+            android:text="Language: Auto"
+            android:textColor="#f3f6ee" />
+    </LinearLayout>
 
     <Button
         android:id="@+id/talk"
