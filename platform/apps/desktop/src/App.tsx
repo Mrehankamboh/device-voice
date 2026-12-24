@@ -429,7 +429,7 @@ export function App() {
               </div>
             </section>
 
-            <p className="muted foot">Version 0.2.0. Listening, startup and reminders stay on this computer. To update, run the newer installer; the app does not download updates.</p>
+            <p className="muted foot">Version {__APP_VERSION__}. Listening, startup and reminders stay on this computer. To update, run the newer installer; the app does not download updates.</p>
           </div>
         )}
       </section>
