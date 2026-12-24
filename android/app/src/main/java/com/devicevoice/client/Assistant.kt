@@ -63,6 +63,25 @@ object Assistant {
                 PhoneActions.nextTrack(context)
                 "Next song."
             }
+            is Alarm -> Control.alarm(context, command)
+            is Timer -> Control.timer(context, command)
+            is Torch -> Control.torch(context, command.on)
+            is Media -> Control.media(context, command.action)
+            is VolumeLevel -> Control.volume(context, command.percent)
+            is Brightness -> Control.brightness(context, command)
+            is Ringer -> Control.ringer(context, command.mode)
+            Battery -> Control.battery(context)
+            is Navigate -> Control.navigate(context, command.place)
+            is Camera -> Control.camera(context, command.selfie)
+            is Toggle -> Control.toggle(context, command)
+            is Sms -> when (val found = resolve(context, command.who)) {
+                is Who.Reply -> found.text
+                is Who.Number -> Control.sms(context, found.number, found.label, command.message)
+            }
+            is SystemAction -> Control.system(context, command.action)
+            is Tap -> Control.tap(context, command.label)
+            is Type -> Control.type(context, command.text)
+            Help -> Control.help()
         }
     }
 

@@ -49,6 +49,8 @@ object Commands {
         if (raw.isBlank()) return Command.Say(LISTENING)
         val watch = Regex("youtube\\.com/watch\\?v=([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE).find(raw)
         if (watch != null) return Command.Play("__id__${watch.groupValues[1]}")
+        // Alarms, the torch, settings and screen control come first: "7 baje alarm" must not be read as "what time is it".
+        DeviceCommands.match(raw)?.let { return it }
         if (Regex("(?i)\\b(time|waqt|baje)\\b|kitne baje|وقت|بجے").containsMatchIn(raw)) {
             val clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             return Command.Say("The time is $clock.")

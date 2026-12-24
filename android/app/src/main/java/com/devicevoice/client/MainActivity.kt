@@ -13,8 +13,11 @@ import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -32,11 +35,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speaker = TextToSpeech(this, this)
         val message = findViewById<EditText>(R.id.message)
         val reply = findViewById<TextView>(R.id.reply)
-        findViewById<Button>(R.id.send).setOnClickListener {
+        val send = {
             val text = message.text.toString().trim()
-            if (text.isNotEmpty()) runCommand(text, reply)
+            if (text.isNotEmpty()) {
+                message.text.clear()
+                runCommand(text, reply)
+            }
         }
-        findViewById<Button>(R.id.talk).setOnTouchListener { _, event ->
+        findViewById<View>(R.id.send).setOnClickListener { send() }
+        message.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEND) {
+                send()
+                true
+            } else {
+                false
+            }
+        }
+        findViewById<View>(R.id.talk).setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN) startTalk(reply)
             if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) recognizer?.stopListening()
             true
@@ -52,6 +67,47 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         showLanguage()
+        findViewById<Button>(R.id.control).setOnClickListener { askFullControl() }
+    }
+
+    private fun showControl() {
+        val on = ControlService.ready()
+        findViewById<Button>(R.id.control).apply {
+            text = if (on) "Full control is on" else "Turn on full control"
+            setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip)
+        }
+    }
+
+    /** The word under the orb: READY, LISTENING, WORKING or OFF. */
+    private fun showState(word: String) {
+        findViewById<TextView>(R.id.state).apply {
+            text = word
+            setTextColor(if (word == "OFF") 0xff7d8674.toInt() else 0xffd7f25b.toInt())
+        }
+    }
+
+    private fun readyWord(): String = if (wakeWanted()) "READY" else "OFF"
+
+    /** Explains full control, then opens Accessibility settings, where only the user can turn it on. */
+    private fun askFullControl() {
+        val on = ControlService.ready()
+        AlertDialog.Builder(this)
+            .setTitle(if (on) "Full control is on" else "Turn on full control")
+            .setMessage(
+                (if (on) "To turn it off, " else "In Accessibility, choose Voice (or Installed apps, then Voice) and turn it on. ") +
+                    (if (on) "choose Voice in Accessibility and turn it off.\n\n" else "\n\n") +
+                    "With it on, Hey Nova can go home or back, open notifications, lock the phone, take a screenshot, " +
+                    "scroll, tap a button you name, type for you and flip the Wi-Fi or Bluetooth switch. Voice reads " +
+                    "the screen only for those commands and keeps nothing. Calls and messages still wait for you to press call or send."
+            )
+            .setPositiveButton("Open Accessibility") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private fun showLanguage() {
@@ -60,6 +116,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        showControl()
         ensureWake()
     }
 
@@ -83,7 +140,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun wakeWanted(): Boolean = !WakeService.prefs(this).getBoolean(WakeService.USER_OFF, false)
 
     private fun showWakeState() {
-        findViewById<Button>(R.id.wake).text = if (wakeWanted()) "Turn off Hey Nova" else "Turn on Hey Nova"
+        val on = wakeWanted()
+        findViewById<Button>(R.id.wake).apply {
+            text = if (on) "Turn off Hey Nova" else "Turn on Hey Nova"
+            setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip)
+        }
+        findViewById<TextView>(R.id.status).apply {
+            text = if (on) "Listening" else "Off"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(if (on) R.drawable.dot_on else R.drawable.dot_off, 0, 0, 0)
+        }
+        showState(readyWord())
     }
 
     private fun toggleWake(reply: TextView) {
@@ -169,11 +235,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun runCommand(text: String, reply: TextView) {
+        findViewById<TextView>(R.id.heard).apply {
+            this.text = text
+            visibility = View.VISIBLE
+        }
         reply.text = "Working."
+        showState("WORKING")
         Assistant.run(this, text) { spoken ->
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 reply.text = spoken
+                showState(readyWord())
+                val thread = findViewById<ScrollView>(R.id.thread)
+                thread.post { thread.fullScroll(View.FOCUS_DOWN) }
                 speaker?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "voice")
             }
         }
@@ -190,16 +264,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         wakeAction(WakeService.ACTION_PAUSE)
+        showState("LISTENING")
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
             speech.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(bundle: Bundle?) {
                     val spoken = Hearing.pick(Listen.guesses(bundle))
-                    if (spoken.isNotBlank()) runCommand(spoken, reply)
+                    if (spoken.isNotBlank()) runCommand(spoken, reply) else showState(readyWord())
                     wakeAction(WakeService.ACTION_RESUME)
                 }
                 override fun onError(error: Int) {
                     reply.text = "I did not hear that. Hold to talk again, or type."
+                    showState(readyWord())
                     wakeAction(WakeService.ACTION_RESUME)
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}

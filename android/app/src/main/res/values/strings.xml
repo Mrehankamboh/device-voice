@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Voice</string>
+    <string name="control_label">Voice full control</string>
+    <string name="control_summary">Lets Hey Nova press Home and Back, lock the phone, take screenshots, tap buttons and type.</string>
+    <string name="control_description">With this on, Hey Nova can go home or back, open notifications and quick settings, lock the phone, take a screenshot, scroll, tap a button you name, type into a text box, and flip the Wi-Fi or Bluetooth switch. Voice reads the screen only when you give one of these commands, keeps nothing, and sends nothing anywhere. Calls and messages still wait for you to press call or send.</string>
 </resources>
