@@ -287,6 +287,14 @@ faqItems.forEach((item) => {
 });
 
 /* ---------- Pointer effects ---------- */
+/* ---------- Liquid layer for buttons ---------- */
+document.querySelectorAll(".btn").forEach((button) => {
+  const liquid = document.createElement("span");
+  liquid.className = "btn-liquid";
+  liquid.setAttribute("aria-hidden", "true");
+  button.prepend(liquid);
+});
+
 if (finePointer && !reduce) {
   document.querySelectorAll(".card").forEach((card) => {
     card.addEventListener("pointermove", (event) => {
@@ -296,15 +304,23 @@ if (finePointer && !reduce) {
     });
   });
 
-  document.querySelectorAll(".magnetic").forEach((button) => {
+  // Liquid glass buttons: the liquid follows the pointer, and .magnetic ones lean toward it.
+  document.querySelectorAll(".btn").forEach((button) => {
+    const pull = button.classList.contains("magnetic");
     button.addEventListener("pointermove", (event) => {
       const box = button.getBoundingClientRect();
-      const x = (event.clientX - box.left - box.width / 2) * 0.18;
-      const y = (event.clientY - box.top - box.height / 2) * 0.3;
-      button.style.transform = `translate(${x}px, ${y}px)`;
+      const px = event.clientX - box.left;
+      const py = event.clientY - box.top;
+      button.style.setProperty("--bx", px + "px");
+      button.style.setProperty("--by", py + "px");
+      if (pull) {
+        button.style.setProperty("--tx", (px - box.width / 2) * 0.18 + "px");
+        button.style.setProperty("--ty", (py - box.height / 2) * 0.3 + "px");
+      }
     });
     button.addEventListener("pointerleave", () => {
-      button.style.transform = "";
+      button.style.removeProperty("--tx");
+      button.style.removeProperty("--ty");
     });
   });
 

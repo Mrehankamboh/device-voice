@@ -352,12 +352,19 @@ img, svg, canvas { display: block; }
   padding: 0 1rem;
   border: 1px solid var(--line-2);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.3);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
   color: #fff;
   font: inherit;
   font-size: 0.92rem;
   cursor: pointer;
+  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.3s var(--ease);
 }
+
+.menu-btn:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)); transform: scale(1.04); }
+.menu-btn:active { transform: scale(0.96); }
 
 .menu-lines,
 .menu-lines::before,
@@ -379,23 +386,90 @@ img, svg, canvas { display: block; }
 .menu-btn[aria-expanded="true"] .menu-lines::before { transform: translateY(4.5px) rotate(45deg); }
 .menu-btn[aria-expanded="true"] .menu-lines::after { transform: translateY(-4.5px) rotate(-45deg); }
 
-/* ---------- Buttons ---------- */
+/* ---------- Buttons: liquid glass ---------- */
+@property --rim {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
 .btn {
+  --tx: 0px;
+  --ty: 0px;
+  --s: 1;
+  --bx: 50%;
+  --by: 50%;
   position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.55rem;
   min-height: 46px;
-  padding: 0 1.25rem;
+  padding: 0 1.3rem;
   overflow: hidden;
+  border: 0;
   border-radius: 999px;
   font-weight: 600;
   font-size: 0.96rem;
   letter-spacing: -0.01em;
   white-space: nowrap;
-  transition: transform 0.35s var(--ease), box-shadow 0.35s var(--ease), background 0.3s var(--ease), border-color 0.3s var(--ease);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  transform: translate3d(var(--tx), var(--ty), 0) scale(var(--s));
+  transition:
+    transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.45s var(--ease),
+    background 0.45s var(--ease),
+    color 0.3s var(--ease);
   will-change: transform;
+}
+
+/* Iridescent rim: a thin ring that turns when the pointer is on the button. */
+.btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--rim), rgba(255, 255, 255, 0.55), rgba(125, 211, 252, 0.7), rgba(167, 139, 250, 0.55), rgba(240, 171, 252, 0.7), rgba(255, 255, 255, 0.55));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 0.45s var(--ease);
+}
+
+/* Glass shine: a bright band on the top half, like light on a curved surface. */
+.btn::after {
+  content: "";
+  position: absolute;
+  inset: 1px 1px 50% 1px;
+  z-index: -1;
+  border-radius: 999px 999px 40% 40% / 999px 999px 100% 100%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.04));
+  opacity: 0.7;
+  pointer-events: none;
+  transition: opacity 0.45s var(--ease);
+}
+
+/* The liquid: a soft blob that grows from the pointer and keeps changing shape. */
+.btn-liquid {
+  position: absolute;
+  left: var(--bx);
+  top: var(--by);
+  z-index: -2;
+  width: max(160%, 180px);
+  aspect-ratio: 1;
+  border-radius: 42% 58% 63% 37% / 41% 44% 56% 59%;
+  transform: translate(-50%, -50%) scale(0);
+  filter: blur(10px);
+  pointer-events: none;
+  transition: transform 0.7s var(--ease), left 0.25s var(--ease), top 0.25s var(--ease);
+  animation: liquid 7s ease-in-out infinite;
+  animation-play-state: paused;
 }
 
 .btn svg {
@@ -406,41 +480,75 @@ img, svg, canvas { display: block; }
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform 0.35s var(--ease);
+  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+.btn:hover { --s: 1.035; }
+.btn:active { --s: 0.96; transition-duration: 0.15s; }
+.btn:hover::before { opacity: 1; animation: rim 3.2s linear infinite; }
+.btn:hover::after { opacity: 1; }
+.btn:hover .btn-liquid { transform: translate(-50%, -50%) scale(1); animation-play-state: running; }
 .btn:hover svg { transform: translateX(3px); }
+.btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
 
-.btn-sm { min-height: 40px; padding: 0 1rem; font-size: 0.88rem; }
-.btn-lg { min-height: 54px; padding: 0 1.6rem; font-size: 1rem; }
+.btn-sm { min-height: 40px; padding: 0 1.05rem; font-size: 0.88rem; }
+.btn-lg { min-height: 54px; padding: 0 1.7rem; font-size: 1rem; }
 
+/* Primary: milky glass, light enough for dark text. */
 .btn-primary {
-  background: linear-gradient(180deg, #ffffff, #e4e7f5);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(222, 226, 246, 0.82));
   color: #0a0b14;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3), 0 12px 40px -10px rgba(167, 139, 250, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -8px 16px -8px rgba(120, 110, 200, 0.35),
+    0 12px 36px -12px rgba(167, 139, 250, 0.7);
 }
 
-.btn-primary::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.8) 50%, transparent 70%);
-  transform: translateX(-120%);
-  transition: transform 0.8s var(--ease);
+.btn-primary .btn-liquid {
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.95), rgba(160, 214, 255, 0.95) 34%, rgba(190, 160, 255, 0.9) 60%, rgba(240, 180, 255, 0) 100%);
 }
 
-.btn-primary:hover { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), 0 18px 50px -10px rgba(167, 139, 250, 0.9); }
-.btn-primary:hover::after { transform: translateX(120%); }
+.btn-primary:hover {
+  box-shadow:
+    inset 0 1px 0 #fff,
+    inset 0 -10px 20px -10px rgba(120, 110, 200, 0.45),
+    0 0 0 4px rgba(167, 139, 250, 0.14),
+    0 20px 50px -12px rgba(167, 139, 250, 0.95);
+}
 
+/* Ghost: clear glass over the page. */
 .btn-ghost {
-  border: 1px solid var(--line-2);
-  background: rgba(255, 255, 255, 0.04);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
   color: var(--ink);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.3),
+    0 10px 30px -14px rgba(0, 0, 0, 0.8);
 }
 
-.btn-ghost:hover { border-color: rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.08); }
+.btn-ghost::after { opacity: 0.35; }
+
+.btn-ghost .btn-liquid {
+  background: radial-gradient(closest-side, rgba(125, 211, 252, 0.4), rgba(167, 139, 250, 0.3) 50%, rgba(240, 171, 252, 0) 100%);
+}
+
+.btn-ghost:hover {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.3),
+    0 0 0 4px rgba(125, 211, 252, 0.08),
+    0 16px 40px -14px rgba(125, 211, 252, 0.45);
+}
+
+@keyframes rim { to { --rim: 360deg; } }
+
+@keyframes liquid {
+  0%, 100% { border-radius: 42% 58% 63% 37% / 41% 44% 56% 59%; }
+  25% { border-radius: 58% 42% 38% 62% / 55% 61% 39% 45%; }
+  50% { border-radius: 36% 64% 52% 48% / 62% 38% 62% 38%; }
+  75% { border-radius: 61% 39% 44% 56% / 38% 57% 43% 62%; }
+}
 
 /* ---------- Type ---------- */
 h1, h2, h3 {
