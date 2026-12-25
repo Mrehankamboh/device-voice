@@ -2073,3 +2073,201 @@ details[open] .plus::after { transform: rotate(0deg); }
   .loader { display: none; }
   .ticker-track { animation: none; }
 }
+
+/* ---------- Start: polish ---------- */
+.start-steps { counter-reset: step; gap: 1.1rem; margin-bottom: 1.4rem; }
+
+/* The connector shows in the gaps between cards, with a light that travels along it. */
+.start-steps::before {
+  top: calc(1.6rem + 24px);
+  left: 3rem;
+  right: 3rem;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(125, 211, 252, 0), rgba(125, 211, 252, 0.65) 10%, rgba(167, 139, 250, 0.65) 50%, rgba(240, 171, 252, 0.65) 90%, rgba(240, 171, 252, 0));
+  box-shadow: 0 0 14px rgba(167, 139, 250, 0.55);
+}
+
+.start-steps::after {
+  content: "";
+  position: absolute;
+  top: calc(1.6rem + 21px);
+  left: 3rem;
+  width: 90px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #fff, rgba(196, 181, 253, 0.6), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.start-steps.drawn::after { animation: start-travel 4.5s var(--ease-io) 1.4s infinite; }
+
+.start-step {
+  counter-increment: step;
+  display: flex;
+  flex-direction: column;
+  min-height: 232px;
+  padding: 1.6rem 1.4rem;
+  overflow: hidden;
+  border-radius: 24px;
+}
+
+/* Pointer spotlight inside the card. */
+.start-step::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), rgba(167, 139, 250, 0.18), transparent 62%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s var(--ease);
+}
+
+/* Large step number in the corner. */
+.start-step::after {
+  content: counter(step, decimal-leading-zero);
+  position: absolute;
+  right: 0.9rem;
+  bottom: -1.4rem;
+  font-family: var(--font-display);
+  font-size: 6.4rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  pointer-events: none;
+  transition: transform 0.6s var(--ease), opacity 0.4s var(--ease);
+}
+
+.start-step > * { position: relative; z-index: 1; }
+
+.start-num {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 1.4rem;
+  border-radius: 50%;
+  color: #dff3ff;
+  transition: background 0.4s var(--ease), color 0.4s var(--ease), box-shadow 0.4s var(--ease), transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.start-steps.drawn .start-num { animation: start-pop 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) calc(var(--i, 0) * 0.14s + 0.35s) both; }
+
+.start-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.start-kicker svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.start-step h3 { font-size: 1.2rem; }
+.start-step p:last-child { line-height: 1.55; }
+
+.start-step:hover { transform: translateY(-8px); }
+.start-step:hover::before { opacity: 1; }
+.start-step:hover::after { transform: translateY(-8px); background-image: linear-gradient(180deg, rgba(196, 181, 253, 0.28), rgba(196, 181, 253, 0)); }
+
+.start-step:hover .start-num {
+  background: var(--grad);
+  color: #0a0b14;
+  transform: scale(1.08);
+  box-shadow: 0 0 0 6px rgba(167, 139, 250, 0.14), 0 10px 30px -8px rgba(167, 139, 250, 0.9);
+}
+
+/* Closing card: lit edge that shimmers, wave, and a live status pill. */
+.ready-card {
+  gap: 1.3rem;
+  padding: 1.5rem 1.8rem;
+  border-radius: 24px;
+  background:
+    radial-gradient(60% 140% at 0% 50%, rgba(125, 211, 252, 0.14), transparent 70%),
+    radial-gradient(50% 140% at 100% 50%, rgba(240, 171, 252, 0.12), transparent 70%),
+    linear-gradient(180deg, rgba(22, 24, 42, 0.9), rgba(12, 13, 24, 0.92));
+}
+
+.ready-card::before {
+  background: linear-gradient(100deg, rgba(125, 211, 252, 0.55), rgba(255, 255, 255, 0.05) 30%, rgba(167, 139, 250, 0.6) 50%, rgba(255, 255, 255, 0.05) 70%, rgba(240, 171, 252, 0.55)) 0 0 / 200% 100%;
+  animation: ready-sheen 7s linear infinite;
+}
+
+.ready-wave {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(40, 60, 110, 0.9), rgba(30, 22, 60, 0.9));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 10px 26px -10px rgba(125, 211, 252, 0.6);
+}
+
+.ready-wave i { height: 24px; }
+.ready-title { font-size: 1.3rem; }
+
+.ready-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex: none;
+  margin-left: auto;
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  background: rgba(74, 222, 128, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.25);
+  color: #bbf7d0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ready-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4ade80;
+  animation: ready-ping 1.8s ease-out infinite;
+}
+
+@keyframes start-travel {
+  0% { left: 3rem; opacity: 0; }
+  10% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { left: calc(100% - 3rem - 90px); opacity: 0; }
+}
+
+@keyframes start-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  100% { transform: none; opacity: 1; }
+}
+
+@keyframes ready-sheen { to { background-position: -200% 0; } }
+@keyframes ready-ping { 0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); } 100% { box-shadow: 0 0 0 9px rgba(74, 222, 128, 0); } }
+
+/* Five cards: 3 + 2 on mid widths, so no card is left alone on a row. */
+@media (max-width: 1100px) {
+  .start-steps { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .start-step { grid-column: span 2; }
+  .start-step:nth-child(4),
+  .start-step:nth-child(5) { grid-column: span 3; }
+  .start-steps::before,
+  .start-steps::after { display: none; }
+}
+
+@media (max-width: 620px) {
+  .start-steps { grid-template-columns: 1fr; }
+  .start-step,
+  .start-step:nth-child(4),
+  .start-step:nth-child(5) { grid-column: auto; min-height: 0; }
+  .start-step::after { font-size: 5rem; bottom: -1.1rem; }
+  .ready-card { flex-wrap: wrap; padding: 1.3rem; }
+  .ready-pill { margin-left: 0; }
+}

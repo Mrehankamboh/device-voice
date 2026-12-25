@@ -296,7 +296,7 @@ document.querySelectorAll(".btn").forEach((button) => {
 });
 
 if (finePointer && !reduce) {
-  document.querySelectorAll(".card").forEach((card) => {
+  document.querySelectorAll(".card, .start-step").forEach((card) => {
     card.addEventListener("pointermove", (event) => {
       const box = card.getBoundingClientRect();
       card.style.setProperty("--mx", event.clientX - box.left + "px");
