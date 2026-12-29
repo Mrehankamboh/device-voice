@@ -1,4 +1,4 @@
-# device-voice
+# voiceaiassistant
 
 A voice and text assistant that stays on this Windows PC. It opens an allowlisted set of apps and sites, answers time, date, weather, and short facts, and can open a WhatsApp chat or a phone dialer from a saved contact. Nothing here calls a paid API, a paid host, or a paid database.
 
@@ -17,10 +17,10 @@ Ready-made installers for Voice, the Hey Nova assistant. Site: https://voiceaias
 
 | Device | Download |
 |---|---|
-| Windows 10 or 11, 64-bit | [Voice-windows-x64-setup.exe](https://github.com/Mrehankamboh/device-voice/releases/latest/download/Voice-windows-x64-setup.exe) |
-| Android 8.0 or newer | [Voice-android.apk](https://github.com/Mrehankamboh/device-voice/releases/latest/download/Voice-android.apk) |
+| Windows 10 or 11, 64-bit | [Voice-windows-x64-setup.exe](https://github.com/Mrehankamboh/voiceaiassistant/releases/latest/download/Voice-windows-x64-setup.exe) |
+| Android 8.0 or newer | [Voice-android.apk](https://github.com/Mrehankamboh/voiceaiassistant/releases/latest/download/Voice-android.apk) |
 
-Checksums are in `SHA256SUMS.txt` on each [release](https://github.com/Mrehankamboh/device-voice/releases).
+Checksums are in `SHA256SUMS.txt` on each [release](https://github.com/Mrehankamboh/voiceaiassistant/releases).
 
 **Windows:** run the installer. It installs for your account only, with no admin prompt. The build isn't code-signed, so the first time Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. The first start of Voice sets up its local database, which can take a minute.
 
@@ -192,7 +192,7 @@ npm run test:e2e -w @voice/backend
 ## Layout
 
 ```
-device-voice/
+voiceaiassistant/
   src/                     Windows Voice server
   public/                  Edge window for that server
   android/                 Voice.apk (com.devicevoice.client)

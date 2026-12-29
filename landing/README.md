@@ -8,7 +8,7 @@ Wake word on this page: Hey Nova.
 
 ## Run
 
-From the `landing` folder in the device-voice repo:
+From the `landing` folder in the voiceaiassistant repo:
 
 ```bat
 node server.cjs
