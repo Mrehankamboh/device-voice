@@ -37,10 +37,10 @@ It starts the bundled service, signs in, asks the time, reads reminders and hist
 
 ## Publish
 
-Write the notes in `docs/releases/v<version>.md`, then create the release on the public releases repo:
+Write the notes in `docs/releases/v<version>.md`, then create the release on the device-voice repo (it must be public, so the site's download buttons work):
 
 ```bat
-gh release create v<version> release\v<version>\* --repo Mrehankamboh/voice-releases --title "Voice <version>" --notes-file docs\releases\v<version>.md
+gh release create v<version> release\v<version>\* --repo Mrehankamboh/device-voice --title "Voice <version>" --notes-file docs\releases\v<version>.md
 ```
 
 The newest release that isn't a draft or a prerelease is the one `releases/latest` points to.
