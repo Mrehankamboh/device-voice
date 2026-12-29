@@ -13,10 +13,18 @@ object Hearing {
     private const val GREET = "(?:hey|hay|hei|heyy|hi|hii|he|ay|aye|a|ok|okay|hello)"
 
     /** Words the recognizer writes for "Nova". "Noah" is the most common miss. */
-    private const val NAME = "(?:nova|novah|novaa|nava|nowa|noa|noah|nouva|knova|innova|inova)"
+    private const val NAME = "(?:nova|novah|novaa|nava|nowa|noa|noah|nouva|knova|innova|inova|nover|no va)"
 
     private val latinWake = Regex(
         "^\\s*(?:(?:um+|uh+|so|oh|and)[,\\s]+)?$GREET[\\s,.!-]*$NAME\\b[\\s,.!?:-]*(.*)$",
+        RegexOption.IGNORE_CASE
+    )
+    /**
+     * Hey Nova after up to three other words, when the session began mid-sentence or the speaker
+     * started with "okay so". Only a clear greeting counts here, never "a nova".
+     */
+    private val laterWake = Regex(
+        "^(?:\\s*[^\\s]+){1,3}?[\\s,.!]+(?:hey|hay|hei|heyy|hi|ok|okay|hello)[\\s,.!-]*$NAME\\b[\\s,.!?:-]*(.*)$",
         RegexOption.IGNORE_CASE
     )
     private val joinedWake = Regex("^\\s*(?:heynova|hinova|heynoah)\\b[\\s,.!?:-]*(.*)$", RegexOption.IGNORE_CASE)
@@ -30,7 +38,7 @@ object Hearing {
      */
     fun afterWake(raw: String): String? {
         val text = Heard.script(raw)
-        val found = latinWake.find(text) ?: joinedWake.find(text) ?: urduWake.find(text) ?: return null
+        val found = latinWake.find(text) ?: joinedWake.find(text) ?: urduWake.find(text) ?: laterWake.find(text) ?: return null
         return found.groupValues[1].trim().trim(',', '.', '،', '-').trim()
     }
 

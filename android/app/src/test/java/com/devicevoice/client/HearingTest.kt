@@ -22,6 +22,16 @@ class HearingTest {
     }
 
     @Test
+    fun wakePhraseAfterAFewOtherWords() {
+        assertEquals("open youtube", Hearing.afterWake("okay so hey nova open youtube"))
+        assertEquals("", Hearing.afterWake("um okay hey Nova"))
+        assertEquals("what time is it", Hearing.afterWake("hey no va what time is it"))
+        // Too far into a sentence, or no clear greeting: not for Nova.
+        assertNull(Hearing.afterWake("I told my friend about it and then hey nova"))
+        assertNull(Hearing.afterWake("this is a nova"))
+    }
+
+    @Test
     fun otherSpeechIsNotTheWakePhrase() {
         for (heard in listOf("", "hello there", "nova", "call nova", "hey novak", "renovation", "what is a supernova")) {
             assertNull(heard, Hearing.afterWake(heard))

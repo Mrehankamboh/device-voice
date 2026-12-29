@@ -5,17 +5,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -24,19 +30,32 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 
+/**
+ * Hey Nova, always on. A microphone foreground service keeps Android's speech recognizer listening
+ * in short sessions, back to back, and runs what follows the wake phrase.
+ *
+ * The phone's on-device recognizer is used when it has one: it needs no network, makes no start beep
+ * and answers faster. Voice falls back to the online recognizer when the on-device one cannot serve
+ * the chosen language.
+ */
 class WakeService : Service(), TextToSpeech.OnInitListener {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var speaker: TextToSpeech? = null
+    private var chime: ToneGenerator? = null
     private var orb: OrbitView? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var alive = false
     private var paused = false
+    private var foreground = false
     private var stage = Stage.WAKE
     private var turn = 0
     private var canceling = false
     private var armed = false
     private var listenGen = 0
+
+    /** Counts listening sessions, so the watchdog only acts on the session it was set for. */
+    private var sessionGen = 0
 
     /** True while a reply is being spoken. The mic stays closed so it does not hear its own voice. */
     private var speaking = false
@@ -45,11 +64,20 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     /** True while a command runs. Listening restarts after its reply is spoken. */
     private var working = false
 
-    /** Quiet sessions in a row. Each one waits a little longer before listening again, up to 3 seconds. */
+    /** Quiet sessions in a row. Restarts wait a little longer after many, but never long enough to miss Hey Nova. */
     private var misses = 0
 
-    /** Ask for on-device recognition first. Turned off when the phone has no offline model. */
+    /** Errors in a row without a single result. Too many from the on-device recognizer switches to the online one. */
+    private var failures = 0
+
+    /** Use the phone's on-device recognizer. Turned off when it cannot serve this language. */
+    private var onDevice = true
+
+    /** Ask the online recognizer for offline results first. Turned off when the phone has no offline model. */
     private var preferOffline = true
+
+    /** Which recognizer is open now, so a switch reopens it. */
+    private var openedOnDevice = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -91,40 +119,60 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 return START_STICKY
             }
         }
+        val wasAlive = alive
         alive = true
         paused = false
         prefs(this).edit().putBoolean(WAKE, true).apply()
         if (recognizer == null) openMic()
-        schedule(200)
+        // Opening Voice again must not cut off a command that is being heard or run.
+        if (!wasAlive || (!armed && !speaking && !working)) schedule(200)
         return START_STICKY
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        if (prefs(this).getBoolean(WAKE, false)) {
-            try {
-                startForegroundService(Intent(this, WakeService::class.java))
-            } catch (_: Exception) {
-            }
-        }
-        super.onTaskRemoved(rootIntent)
-    }
+    // Swiping Voice away from recent apps leaves this foreground service running, so nothing is
+    // restarted here. Starting it again from the background is refused on Android 14 and later.
 
     override fun onDestroy() {
         alive = false
+        foreground = false
         handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
         hideOrb()
         releaseAwake()
         speaker?.shutdown()
+        chime?.release()
+        chime = null
         super.onDestroy()
     }
 
     private fun startInForeground(): Boolean {
+        if (foreground) return true
+        try {
+            val notification = notification(IDLE_TEXT)
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            foreground = true
+            return true
+        } catch (_: Exception) {
+            // Android refused a microphone service right now: Voice was restarted in the background,
+            // or the microphone permission is missing. Ask for one tap instead of failing silently.
+            alive = false
+            BootReceiver.askToTurnOn(this)
+            stopSelf()
+            return false
+        }
+    }
+
+    private fun notification(text: String): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "Hey Nova", NotificationManager.IMPORTANCE_LOW)
             channel.setSound(null, null)
+            channel.setShowBadge(false)
             manager.createNotificationChannel(channel)
         }
         val stop = PendingIntent.getService(
@@ -139,46 +187,79 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE
         )
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
+        return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("Voice")
-            .setContentText("Listening for Hey Nova")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
             .build()
+    }
+
+    /** What the notification says: waiting for Hey Nova, listening to a command, or working on it. */
+    private var shownText = IDLE_TEXT
+
+    private fun showState(text: String) {
+        if (!foreground || text == shownText) return
+        shownText = text
         try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(7, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } else {
-                startForeground(7, notification)
-            }
-            return true
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
         } catch (_: Exception) {
-            // Android refused a microphone service right now (for example, started from the background
-            // or without the microphone permission). Stop cleanly instead of crashing; opening Voice starts it again.
-            alive = false
-            stopSelf()
-            return false
         }
     }
 
     private fun openMic() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { speech ->
-            speech.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(bundle: Bundle?) = heard(Listen.guesses(bundle))
-                override fun onPartialResults(bundle: Bundle?) = partial(Listen.guesses(bundle).firstOrNull().orEmpty())
-                override fun onError(error: Int) = failed(error)
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
+        recognizer = null
+        val useOnDevice = onDevice && Build.VERSION.SDK_INT >= 31 && onDeviceAvailable()
+        val speech = try {
+            when {
+                useOnDevice -> SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                SpeechRecognizer.isRecognitionAvailable(this) -> SpeechRecognizer.createSpeechRecognizer(this)
+                // No default recognizer is set on this phone: use any installed one, Google's first.
+                else -> recognitionService()?.let { SpeechRecognizer.createSpeechRecognizer(this, it) }
+            }
+        } catch (_: Exception) {
+            if (useOnDevice) onDevice = false
+            null
+        } ?: return
+        openedOnDevice = useOnDevice
+        speech.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(bundle: Bundle?) = heard(Listen.guesses(bundle))
+            override fun onPartialResults(bundle: Bundle?) = partial(Listen.guesses(bundle).firstOrNull().orEmpty())
+            override fun onError(error: Int) = failed(error)
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        recognizer = speech
+    }
+
+    private fun onDeviceAvailable(): Boolean {
+        return try {
+            Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        } catch (_: Exception) {
+            false
         }
+    }
+
+    /** An installed speech recognition service, Google's first, for phones with no default set. */
+    private fun recognitionService(): ComponentName? {
+        val found = try {
+            packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val services = found.mapNotNull { info -> info.serviceInfo?.let { ComponentName(it.packageName, it.name) } }
+        return services.firstOrNull { it.packageName.startsWith("com.google.") } ?: services.firstOrNull()
     }
 
     /**
@@ -197,6 +278,8 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     private fun heard(guesses: List<String>) {
         if (!alive || paused || !armed) return
         armed = false
+        sessionGen += 1
+        failures = 0
         val silent = guesses.all { it.isBlank() }
         if (stage == Stage.WAKE) {
             val rest = Hearing.wakeCommand(guesses)
@@ -204,24 +287,29 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 // Speech that is not for Nova, or nothing at all. A partial may have shown the orb: take it down.
                 if (silent) misses += 1 else misses = 0
                 hideOrb()
-                schedule(if (silent) backoff() else 250)
+                schedule(if (silent) backoff() else RESTART_MS)
                 return
             }
             misses = 0
             turn += 1
             showOrb()
             if (rest.isEmpty()) {
+                // Hey Nova alone: chime like Siri, then listen for the command.
                 stage = Stage.COMMAND
-                schedule(250)
+                showState("Listening…")
+                awake()
+                schedule(CHIME_MS)
                 return
             }
+            awake()
             finish(rest, turn)
             return
         }
         stage = Stage.WAKE
         if (silent) {
             hideOrb()
-            schedule(400)
+            showState(IDLE_TEXT)
+            schedule(RESTART_MS)
             return
         }
         misses = 0
@@ -235,37 +323,59 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             return
         }
         armed = false
+        sessionGen += 1
         if (!alive || paused) return
         // Nothing usable was heard: drop back to waiting for Hey Nova and take down any orb a partial showed.
+        val wasCommand = stage == Stage.COMMAND
         stage = Stage.WAKE
         hideOrb()
-        if (preferOffline && error in OFFLINE_UNAVAILABLE) {
-            // No on-device model for this language (or it failed): use the online recognizer from now on.
-            preferOffline = false
-            schedule(300)
+        showState(IDLE_TEXT)
+        if (wasCommand && error in QUIET_ERRORS) {
+            // Hey Nova, then nothing: say so, the way Siri does, instead of going quiet.
+            speak("I didn't catch that.", turn)
             return
+        }
+        if (error !in QUIET_ERRORS) failures += 1
+        if (openedOnDevice && (error in ON_DEVICE_UNAVAILABLE || failures >= 3)) {
+            // The on-device recognizer cannot serve this language (or keeps failing): go online from now on.
+            onDevice = false
+            failures = 0
+            openMic()
+            schedule(RESTART_MS)
+            return
+        }
+        if (!openedOnDevice && preferOffline && error in OFFLINE_UNAVAILABLE) {
+            // No offline model for this language: ask the online recognizer for online results from now on.
+            preferOffline = false
+            schedule(RESTART_MS)
+            return
+        }
+        if (error in REOPEN_ERRORS) {
+            // The recognizer is stuck or lost its connection: a new one fixes it.
+            openMic()
         }
         val delay = when (error) {
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                 misses += 1
                 backoff()
             }
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 900L
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 600L
             // The microphone permission was taken away: retrying every half second would only drain the battery.
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 30_000L
             // The recognizer asked Voice to slow down.
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> 5_000L
-            else -> 450L
+            // The network is down and there is no offline model: try again soon, then less often.
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> if (failures < 5) 1_000L else 5_000L
+            else -> 400L
         }
         schedule(delay)
     }
 
-    /** 600 ms after the first quiet session, then 1.2 s, 2 s, and at most 3 s. */
+    /** Short gaps, so a Hey Nova said between two sessions is rarely missed: at most 0.8 s after a long quiet spell. */
     private fun backoff(): Long = when {
-        misses <= 1 -> 600L
-        misses == 2 -> 1200L
-        misses == 3 -> 2000L
-        else -> 3000L
+        misses <= 3 -> RESTART_MS
+        misses <= 10 -> 500L
+        else -> 800L
     }
 
     private fun finish(text: String, ticket: Int) {
@@ -273,11 +383,13 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         working = true
         listenGen += 1
         holdAwake()
+        showState("Working…")
         Assistant.run(applicationContext, text) { spoken ->
             handler.post {
                 working = false
                 if (!alive) return@post
                 if (ticket != turn) {
+                    showState(IDLE_TEXT)
                     schedule(400)
                     return@post
                 }
@@ -328,6 +440,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         speakGen += 1
         speaking = false
         if (ticket == turn) hideOrb()
+        showState(IDLE_TEXT)
         schedule(500)
     }
 
@@ -339,21 +452,19 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             if (!alive || paused || ticket != listenGen) return@postDelayed
             // The reply (or the command) re-arms listening when it finishes.
             if (speaking || working) return@postDelayed
+            if (recognizer == null || openedOnDevice != (onDevice && onDeviceAvailable())) openMic()
             val speech = recognizer
             if (speech == null) {
-                openMic()
-                if (recognizer == null) {
-                    // No speech recognizer on this phone. Try again later rather than spinning.
-                    schedule(30_000)
-                } else {
-                    schedule(400)
-                }
+                // No speech recognizer on this phone. Try again later rather than spinning.
+                schedule(30_000)
                 return@postDelayed
             }
-            val listen = Listen.intent(this, preferOffline, stage == Stage.COMMAND)
+            val command = stage == Stage.COMMAND
+            val listen = Listen.intent(this, preferOffline || openedOnDevice, command, openedOnDevice)
             try {
                 armed = true
                 speech.startListening(listen)
+                watch(++sessionGen, if (command) COMMAND_WATCHDOG_MS else WAKE_WATCHDOG_MS)
             } catch (_: Exception) {
                 armed = false
                 recognizer?.destroy()
@@ -361,6 +472,38 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 schedule(800)
             }
         }, delay)
+    }
+
+    /**
+     * Some recognizers stop calling back after an error or a network change, and Hey Nova would stay
+     * deaf until the phone restarts. If a session has not ended in time, a new recognizer takes over.
+     */
+    private fun watch(session: Int, timeout: Long) {
+        handler.postDelayed({
+            if (!alive || paused || !armed || session != sessionGen || speaking || working) return@postDelayed
+            quietCancel()
+            stage = Stage.WAKE
+            hideOrb()
+            showState(IDLE_TEXT)
+            openMic()
+            schedule(RESTART_MS)
+        }, timeout)
+    }
+
+    /** The Siri moment: a short chime and a tap of vibration when Hey Nova is heard. */
+    private fun awake() {
+        try {
+            val tone = chime ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70).also { chime = it }
+            tone.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+        } catch (_: Exception) {
+        }
+        try {
+            val vibrator = getSystemService(Vibrator::class.java)
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator?.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -384,6 +527,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     private fun quietCancel() {
         canceling = true
         armed = false
+        sessionGen += 1
         try {
             recognizer?.cancel()
         } catch (_: Exception) {
@@ -429,6 +573,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         turn += 1
         listenGen += 1
         speakGen += 1
+        sessionGen += 1
         paused = true
         speaking = false
         handler.removeCallbacksAndMessages(null)
@@ -437,6 +582,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         speaker?.stop()
         hideOrb()
         releaseAwake()
+        foreground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -453,15 +599,46 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         /** Set when the user taps Stop. Voice then waits for the user to turn Hey Nova on again. */
         const val USER_OFF = "wakeUserOff"
         private const val CHANNEL = "nova"
+        private const val NOTIFICATION_ID = 7
+        private const val IDLE_TEXT = "Listening for Hey Nova"
         private const val AWAKE_MS = 60_000L
 
-        /** Errors that mean the on-device recognizer cannot serve this request. */
+        /** Gap between two listening sessions. */
+        private const val RESTART_MS = 150L
+
+        /** Wait after the chime, so the mic does not hear it as the start of the command. */
+        private const val CHIME_MS = 350L
+
+        /** A session that has not ended after this long is stuck. */
+        private const val WAKE_WATCHDOG_MS = 25_000L
+        private const val COMMAND_WATCHDOG_MS = 20_000L
+
+        /** Errors that only mean nobody spoke. */
+        private val QUIET_ERRORS = setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+
+        /** Errors after which the recognizer is replaced with a new one. */
+        private val REOPEN_ERRORS = setOf(
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
+            SpeechRecognizer.ERROR_AUDIO
+        )
+
+        /** Errors that mean the online recognizer has no offline model for this request. */
         private val OFFLINE_UNAVAILABLE = setOf(
             SpeechRecognizer.ERROR_NETWORK,
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
             SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
             SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+        )
+
+        /** Errors that mean the on-device recognizer cannot serve this language. */
+        private val ON_DEVICE_UNAVAILABLE = setOf(
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT
         )
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

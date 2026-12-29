@@ -46,8 +46,9 @@ object Listen {
     /**
      * A listening request. [command] is true when the user is saying a command (after Hey Nova or
      * with the Mic button): it waits longer through pauses so "call ... Ali" is not cut in half.
+     * [onDevice] is true for the phone's on-device recognizer, which does not switch languages mid-session.
      */
-    fun intent(context: Context, preferOffline: Boolean, command: Boolean): Intent {
+    fun intent(context: Context, preferOffline: Boolean, command: Boolean, onDevice: Boolean = false): Intent {
         val language = language(context)
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -64,7 +65,7 @@ object Listen {
             if (Build.VERSION.SDK_INT >= 33) {
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(commonWords + contactNames(context)))
             }
-            if (Build.VERSION.SDK_INT >= 34 && language == Language.AUTO) {
+            if (Build.VERSION.SDK_INT >= 34 && language == Language.AUTO && !onDevice) {
                 // Let the recognizer notice Urdu or Hindi and switch to it mid-session.
                 putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                 putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, detectable)
