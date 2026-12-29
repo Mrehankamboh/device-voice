@@ -11,6 +11,21 @@ The repository holds two assistants. They do not share a process, a port, or an 
 
 Node.js 20 or newer is required. Install the free LTS from [nodejs.org](https://nodejs.org).
 
+## Download
+
+Ready-made installers for Voice, the Hey Nova assistant. Site: https://voiceaiassistant.vercel.app
+
+| Device | Download |
+|---|---|
+| Windows 10 or 11, 64-bit | [Voice-windows-x64-setup.exe](https://github.com/Mrehankamboh/device-voice/releases/latest/download/Voice-windows-x64-setup.exe) |
+| Android 8.0 or newer | [Voice-android.apk](https://github.com/Mrehankamboh/device-voice/releases/latest/download/Voice-android.apk) |
+
+Checksums are in `SHA256SUMS.txt` on each [release](https://github.com/Mrehankamboh/device-voice/releases).
+
+**Windows:** run the installer. It installs for your account only, with no admin prompt. The build isn't code-signed, so the first time Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. The first start of Voice sets up its local database, which can take a minute.
+
+**Android:** open the APK on the phone. If Android asks, allow your browser to install unknown apps, then tap **Install**. Open Voice, allow the microphone, and tap the notification to turn on Hey Nova.
+
 ## Windows Voice
 
 This is the assistant that opens in Microsoft Edge. Commands run on the PC. The page is served only on `127.0.0.1`.
