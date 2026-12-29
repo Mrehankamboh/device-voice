@@ -22,9 +22,12 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
@@ -70,6 +73,9 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     /** Errors in a row without a single result. Too many from the on-device recognizer switches to the online one. */
     private var failures = 0
 
+    /** Technical errors while waiting for a command after Hey Nova. A couple are retried before giving up. */
+    private var commandRetries = 0
+
     /** Use the phone's on-device recognizer. Turned off when it cannot serve this language. */
     private var onDevice = true
 
@@ -79,10 +85,14 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     /** Which recognizer is open now, so a switch reopens it. */
     private var openedOnDevice = false
 
+    /** True while Voice asks the on-device recognizer whether it has a model for the chosen language. */
+    private var checking = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        running = this
         speaker = TextToSpeech(this, this)
         val power = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voice:nova").apply {
@@ -133,6 +143,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     // restarted here. Starting it again from the background is refused on Android 14 and later.
 
     override fun onDestroy() {
+        if (running === this) running = null
         alive = false
         foreground = false
         handler.removeCallbacksAndMessages(null)
@@ -225,10 +236,16 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
                 else -> recognitionService()?.let { SpeechRecognizer.createSpeechRecognizer(this, it) }
             }
         } catch (_: Exception) {
-            if (useOnDevice) onDevice = false
+            if (useOnDevice) {
+                // The on-device recognizer could not be created: open the online one right away.
+                onDevice = false
+                openMic()
+                return
+            }
             null
         } ?: return
         openedOnDevice = useOnDevice
+        log(if (useOnDevice) "opened on-device recognizer" else "opened online recognizer")
         speech.setRecognitionListener(object : RecognitionListener {
             override fun onResults(bundle: Bundle?) = heard(Listen.guesses(bundle))
             override fun onPartialResults(bundle: Bundle?) = partial(Listen.guesses(bundle).firstOrNull().orEmpty())
@@ -241,6 +258,51 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         recognizer = speech
+        if (useOnDevice && Build.VERSION.SDK_INT >= 33) checkOnDevice(speech)
+    }
+
+    /**
+     * Some phones report on-device recognition but have no model for the chosen language. Their
+     * sessions then never end, and Hey Nova stays deaf. Asking first avoids that: without an
+     * installed model, Voice uses the online recognizer.
+     */
+    private fun checkOnDevice(speech: SpeechRecognizer) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val tag = Listen.language(this).tag
+        val giveUp = {
+            checking = false
+            if (recognizer === speech) {
+                onDevice = false
+                openMic()
+                schedule(RESTART_MS)
+            }
+        }
+        checking = true
+        try {
+            speech.checkRecognitionSupport(
+                Listen.intent(this, preferOffline = true, command = false, onDevice = true),
+                mainExecutor,
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(support: RecognitionSupport) {
+                        val installed = support.installedOnDeviceLanguages.any { it.equals(tag, ignoreCase = true) }
+                        log(if (installed) "on-device model for $tag installed" else "no on-device model for $tag, using online")
+                        if (!installed) {
+                            giveUp()
+                            return
+                        }
+                        checking = false
+                        if (recognizer === speech) schedule(RESTART_MS)
+                    }
+
+                    override fun onError(error: Int) {
+                        log("on-device support check failed: $error, using online")
+                        giveUp()
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            giveUp()
+        }
     }
 
     private fun onDeviceAvailable(): Boolean {
@@ -276,11 +338,12 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
      * runs a command (which re-arms after the reply) or re-arms now.
      */
     private fun heard(guesses: List<String>) {
-        if (!alive || paused || !armed) return
+        if (!alive || paused || !armed || speaking || working) return
         armed = false
         sessionGen += 1
         failures = 0
         val silent = guesses.all { it.isBlank() }
+        log("result in ${stage.name}: ${guesses.size} guesses", guesses.joinToString(" | "))
         if (stage == Stage.WAKE) {
             val rest = Hearing.wakeCommand(guesses)
             if (rest == null) {
@@ -292,10 +355,12 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             }
             misses = 0
             turn += 1
+            log("wake phrase heard", rest)
             showOrb()
             if (rest.isEmpty()) {
                 // Hey Nova alone: chime like Siri, then listen for the command.
                 stage = Stage.COMMAND
+                commandRetries = 0
                 showState("Listening…")
                 awake()
                 schedule(CHIME_MS)
@@ -324,7 +389,17 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         }
         armed = false
         sessionGen += 1
-        if (!alive || paused) return
+        log("error $error in ${stage.name}")
+        // A late error from a cancelled session must not touch a command that is running or being spoken.
+        if (!alive || paused || speaking || working) return
+        if (stage == Stage.COMMAND && error in REOPEN_ERRORS && commandRetries < 2) {
+            // The recognizer refused the command session (it can, right after the wake phrase session).
+            // The user is still talking to Nova: open a new recognizer and keep waiting for the command.
+            commandRetries += 1
+            openMic()
+            schedule(300)
+            return
+        }
         // Nothing usable was heard: drop back to waiting for Hey Nova and take down any orb a partial showed.
         val wasCommand = stage == Stage.COMMAND
         stage = Stage.WAKE
@@ -383,6 +458,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         working = true
         listenGen += 1
         holdAwake()
+        log("running command", text)
         showState("Working…")
         Assistant.run(applicationContext, text) { spoken ->
             handler.post {
@@ -408,6 +484,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         speaking = true
         listenGen += 1
         holdAwake()
+        log("speaking reply", text)
         val gen = ++speakGen
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
@@ -441,6 +518,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         speaking = false
         if (ticket == turn) hideOrb()
         showState(IDLE_TEXT)
+        log("reply done, listening again")
         schedule(500)
     }
 
@@ -451,7 +529,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         handler.postDelayed({
             if (!alive || paused || ticket != listenGen) return@postDelayed
             // The reply (or the command) re-arms listening when it finishes.
-            if (speaking || working) return@postDelayed
+            if (speaking || working || checking) return@postDelayed
             if (recognizer == null || openedOnDevice != (onDevice && onDeviceAvailable())) openMic()
             val speech = recognizer
             if (speech == null) {
@@ -481,6 +559,9 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     private fun watch(session: Int, timeout: Long) {
         handler.postDelayed({
             if (!alive || paused || !armed || session != sessionGen || speaking || working) return@postDelayed
+            log("watchdog: session stuck, new recognizer")
+            // A stuck on-device recognizer is likely to get stuck again: use the online one from now on.
+            if (openedOnDevice) onDevice = false
             quietCancel()
             stage = Stage.WAKE
             hideOrb()
@@ -587,6 +668,25 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         stopSelf()
     }
 
+    /** Handles words passed in by [HearReceiver] as if the recognizer had just heard them. */
+    private fun simulate(guesses: List<String>) {
+        if (!alive || paused || speaking || working) return
+        log("test words passed in")
+        quietCancel()
+        // A new recognizer, so the cancelled session cannot report back late.
+        openMic()
+        armed = true
+        heard(guesses)
+    }
+
+    /**
+     * Listening events go to the log under the tag Nova. What was heard is added only after
+     * "adb shell setprop log.tag.Nova DEBUG", so it never sits in the log by default.
+     */
+    private fun log(event: String, heard: String? = null) {
+        if (heard != null && Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "$event: $heard") else Log.i(TAG, event)
+    }
+
     private enum class Stage { WAKE, COMMAND }
 
     companion object {
@@ -599,6 +699,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         /** Set when the user taps Stop. Voice then waits for the user to turn Hey Nova on again. */
         const val USER_OFF = "wakeUserOff"
         private const val CHANNEL = "nova"
+        private const val TAG = "Nova"
         private const val NOTIFICATION_ID = 7
         private const val IDLE_TEXT = "Listening for Hey Nova"
         private const val AWAKE_MS = 60_000L
@@ -610,8 +711,8 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         private const val CHIME_MS = 350L
 
         /** A session that has not ended after this long is stuck. */
-        private const val WAKE_WATCHDOG_MS = 25_000L
-        private const val COMMAND_WATCHDOG_MS = 20_000L
+        private const val WAKE_WATCHDOG_MS = 15_000L
+        private const val COMMAND_WATCHDOG_MS = 15_000L
 
         /** Errors that only mean nobody spoke. */
         private val QUIET_ERRORS = setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
@@ -642,5 +743,13 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         )
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        private var running: WakeService? = null
+
+        /** Passes test words to the running Hey Nova service. See [HearReceiver]. */
+        fun hear(guesses: List<String>) {
+            val service = running ?: return
+            service.handler.post { service.simulate(guesses) }
+        }
     }
 }

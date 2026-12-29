@@ -97,6 +97,10 @@
                 android:resource="@xml/control_service" />
         </service>
         <receiver
+            android:name=".HearReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <receiver
             android:name=".BootReceiver"
             android:exported="true">
             <intent-filter>
