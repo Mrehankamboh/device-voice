@@ -24,7 +24,7 @@ Checksums are in `SHA256SUMS.txt` on each [release](https://github.com/Mrehankam
 
 **Windows:** run the installer. It installs for your account only, with no admin prompt. The build isn't code-signed, so the first time Windows shows "Windows protected your PC": click **More info**, then **Run anyway**. The first start of Voice sets up its local database, which can take a minute.
 
-**Android:** open the APK on the phone. If Android asks, allow your browser to install unknown apps, then tap **Install**. Open Voice, allow the microphone, and tap the notification to turn on Hey Nova.
+**Android:** open the APK on the phone. If Android asks, allow your browser to install unknown apps, then tap **Install**. Open Voice and allow the microphone, notifications and "Display over other apps". Hey Nova then keeps listening in the background. Set Voice to Unrestricted in the battery settings so the phone does not stop it.
 
 ## Windows Voice
 
