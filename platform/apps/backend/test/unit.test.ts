@@ -18,7 +18,7 @@ import { completeGemini, streamGemini } from "../src/ai/gemini.client";
 import { AiService, askLocalModel, HISTORY_TAKE } from "../src/ai/ai.service";
 import { TurnDto } from "../src/ai/ai.controller";
 import { parseCommand } from "../src/commands/commands.service";
-import { containsSecret, detectIntent, dueFrom, toolFromModel, urlNeedsConfirm, validateArgs } from "../src/tools/catalog";
+import { containsSecret, detectIntent, dueFrom, toolFromModel, urlNeedsConfirm, validateArgs, weatherQuery } from "../src/tools/catalog";
 import { explicitLookup, publicInfo } from "../src/tools/public-info";
 import { resetSearchClock } from "../src/tools/search";
 import { BARE_YES_MS, ToolsService, withTimeout } from "../src/tools/tools.service";
@@ -496,7 +496,8 @@ test("the demo seed refuses a production database", () => {
 test("gemini prompts stay off until sharing is enabled", () => {
   const blocked = geminiRequest({ share: false, name: "Rehan", language: "en", memories: ["tea"], messages: [{ role: "user", text: "hello" }] });
   assert.equal("blocked" in blocked, true);
-  if ("blocked" in blocked) assert.match(blocked.blocked, /Google/);
+  // Spoken aloud, so it is one short sentence; Settings shows the full notice about Google.
+  if ("blocked" in blocked) assert.match(blocked.blocked, /not sent to Gemini.*Settings/);
   const sent = geminiRequest({
     share: true,
     name: "Rehan",
@@ -650,4 +651,21 @@ test("public notes stay on free sources", async () => {
 
 test("whisper args keep the chosen language", () => {
   assert.deepEqual(whisperArgs("model.bin", "in.wav", "ur"), ["-m", "model.bin", "-f", "in.wav", "--no-timestamps", "-l", "ur"]);
+});
+
+test("spoken questions match through punctuation, fillers and repeats", () => {
+  const now = new Date("2026-12-31T06:43:00");
+  const tool = (text: string) => {
+    const intent = detectIntent(text, now);
+    return intent && typeof intent === "object" ? intent.tool : intent;
+  };
+  assert.equal(tool("What time is it? What time is it?"), "time");
+  assert.equal(tool("Hey Nova, tell me what time it is."), "time");
+  assert.equal(tool("What is the date today?"), "date");
+  assert.equal(tool("what time should I leave"), null);
+  assert.equal(weatherQuery("Tell me about weather of Lahore."), "lahore");
+  assert.equal(weatherQuery("Tell me about whether of Lahore."), "lahore");
+  assert.equal(weatherQuery("What's the weather like in Lahore today?"), "lahore");
+  assert.equal(weatherQuery("How is the weather in Rahim Yar Khan?"), "rahim yar khan");
+  assert.equal(weatherQuery("whether or not I should go"), null);
 });

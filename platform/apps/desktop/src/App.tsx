@@ -47,7 +47,13 @@ function OrbitOrb({ size = 148 }: { size?: number }) {
       { rx: 0.22, ry: 0.5, tilt: 0.05, c: "140,210,255" },
     ];
     let raf = 0;
+    let last = -1000;
+    // About 25 frames a second, and none while the window is hidden, so speech
+    // recognition keeps the CPU on slower laptops.
     const draw = (now: number) => {
+      raf = requestAnimationFrame(draw);
+      if (document.hidden || now - last < 40) return;
+      last = now;
       const t = now / 1000;
       const cx = size / 2;
       const cy = size / 2;
@@ -105,7 +111,6 @@ function OrbitOrb({ size = 148 }: { size?: number }) {
       ctx.strokeStyle = "rgba(255,255,255,0.85)";
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);

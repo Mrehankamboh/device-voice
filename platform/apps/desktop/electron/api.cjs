@@ -380,72 +380,115 @@ function localModelPaths() {
     path.join(dir, "bin", "Release", "whisper-server.exe"),
   ];
   const server = serverCandidates.find((file) => fs.existsSync(file)) || "";
+  const pick = (...files) => files.find((file) => fs.existsSync(file)) || "";
   const tiny = path.join(dir, "ggml-tiny.bin");
   const multilingual = path.join(dir, "ggml-base.bin");
   const english = path.join(dir, "ggml-base.en.bin");
-  const modelFile = fs.existsSync(tiny) ? tiny : fs.existsSync(multilingual) ? multilingual : english;
-  const model = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : modelFile;
-  return { bin, server, model: fs.existsSync(model) ? model : "", multilingual: !/ggml-base\.en\.bin$/i.test(model) };
+  const chosen = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : "";
+  // Commands use the base model: it gets whole sentences right far more often than tiny.
+  const model = chosen || pick(multilingual, english, tiny);
+  // Every phrase spoken in the room is checked for Hey Nova, so that check uses the small, fast model.
+  const wakeModel = chosen || pick(tiny, multilingual, english);
+  return {
+    bin,
+    server,
+    model,
+    wakeModel,
+    multilingual: !/\.en\.bin$/i.test(model),
+    wakeMultilingual: !/\.en\.bin$/i.test(wakeModel),
+  };
 }
 
-const HEAR_PORT = 8178;
-const HEAR_URL = `http://127.0.0.1:${HEAR_PORT}`;
-const HEAR_PROMPT = "hey nova. open whatsapp. open whatsapp chat. call shakaib arsalan on whatsapp. message arham hello on whatsapp. open facebook.";
-let hearServer = null;
-let hearReady = null;
+// Words the speech model is nudged toward. It doubles how often a noisy command comes out exact.
+// No city names: the model then writes that city for any other one, and no app name repeated,
+// or unclear speech comes out as that app.
+const HEAR_PROMPT = "Hey Nova. What's the weather? Open YouTube. Open Notepad. Remind me to call Arham on WhatsApp.";
+const WAKE_PROMPT = "Hey Nova.";
+// Clips are under ten seconds. 512 audio frames cover about ten seconds, and encoding that
+// is several times faster than the full thirty-second window.
+const AUDIO_CTX = "512";
+const HEAR_THREADS = String(Math.max(2, Math.min(4, os.cpus().length)));
+const hearServers = {
+  command: { port: 8180, model: "", child: null, ready: null },
+  wake: { port: 8181, model: "", child: null, ready: null },
+};
 let hearAbort = null;
 
-function hearServerUp() {
-  return fetch(HEAR_URL, { signal: AbortSignal.timeout(500) }).then((response) => response.status < 500).catch(() => false);
+function hearServerUp(port) {
+  return fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) }).then((response) => response.status < 500).catch(() => false);
+}
+
+/** "wake" has its own server only when a smaller model than the command model is installed. */
+function hearSlot(kind) {
+  const { model, wakeModel } = localModelPaths();
+  return kind === "wake" && wakeModel && wakeModel !== model ? "wake" : "command";
+}
+
+function warmServer(slot) {
+  const paths = localModelPaths();
+  const model = slot === "wake" ? paths.wakeModel : paths.model;
+  if (!paths.server || !model) return Promise.resolve(false);
+  const entry = hearServers[slot];
+  if (entry.ready && entry.model === model) return entry.ready;
+  entry.model = model;
+  entry.ready = hearServerUp(entry.port).then(async (up) => {
+    if (up) return true;
+    const child = spawn(paths.server, [
+      "-m", model,
+      "--host", "127.0.0.1",
+      "--port", String(entry.port),
+      "-t", HEAR_THREADS,
+      "-ac", AUDIO_CTX,
+      "--beam-size", "1",
+      "--best-of", "1",
+      "--no-timestamps",
+      "--suppress-nst",
+    ], {
+      cwd: path.dirname(paths.server),
+      shell: false,
+      windowsHide: true,
+    });
+    entry.child = child;
+    child.stdout.on("data", () => {});
+    child.stderr.on("data", () => {});
+    child.on("close", () => {
+      if (entry.child !== child) return;
+      entry.child = null;
+      entry.ready = null;
+    });
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (await hearServerUp(entry.port)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    entry.ready = null;
+    return false;
+  }).catch(() => false);
+  return entry.ready;
 }
 
 function warmHear() {
-  const { server, model, multilingual } = localModelPaths();
-  if (!server || !model) return Promise.resolve(false);
-  if (!hearReady) {
-    hearReady = hearServerUp().then(async (up) => {
-      if (up) return true;
-      hearServer = spawn(server, [
-        "-m", model,
-        "--host", "127.0.0.1",
-        "--port", String(HEAR_PORT),
-        "-l", multilingual ? "auto" : "en",
-        "-t", "4",
-        "--beam-size", "1",
-        "--best-of", "1",
-        "--no-timestamps",
-        "--suppress-nst",
-        "--prompt", HEAR_PROMPT,
-      ], {
-        cwd: path.dirname(server),
-        shell: false,
-        windowsHide: true,
-      });
-      hearServer.stdout.on("data", () => {});
-      hearServer.stderr.on("data", () => {});
-      hearServer.on("close", () => {
-        hearServer = null;
-        hearReady = null;
-      });
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        if (await hearServerUp()) return true;
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      hearReady = null;
-      return false;
-    }).catch(() => false);
-  }
-  return hearReady;
+  const wake = hearSlot("wake");
+  return Promise.all([warmServer("command"), wake === "wake" ? warmServer("wake") : Promise.resolve(true)]).then(([ready]) => ready);
 }
 
-function whisperCli(bytes, prompt = HEAR_PROMPT, language = "auto") {
-  const { bin, model, multilingual } = localModelPaths();
+function stopHear() {
+  for (const entry of Object.values(hearServers)) {
+    if (entry.child && !entry.child.killed) entry.child.kill();
+    entry.child = null;
+    entry.ready = null;
+  }
+}
+
+function whisperCli(bytes, prompt = HEAR_PROMPT, language = "en", slot = "command") {
+  const paths = localModelPaths();
+  const { bin } = paths;
+  const model = slot === "wake" ? paths.wakeModel : paths.model;
   if (!bin || !model) return windowsHear(bytes);
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
   fs.writeFileSync(file, Buffer.from(bytes));
-  const hearLanguage = multilingual ? language : "en";
+  const hearLanguage = /\.en\.bin$/i.test(model) ? "en" : language;
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ["-m", model, "-f", file, "-l", hearLanguage, "-t", "4", "--beam-size", "1", "--best-of", "1", "--no-timestamps", "--prompt", prompt], {
+    const child = spawn(bin, ["-m", model, "-f", file, "-l", hearLanguage, "-t", HEAR_THREADS, "-ac", AUDIO_CTX, "--beam-size", "1", "--best-of", "1", "--no-timestamps", "--prompt", prompt], {
       cwd: path.dirname(bin),
       shell: false,
       windowsHide: true,
@@ -472,10 +515,12 @@ function whisperCli(bytes, prompt = HEAR_PROMPT, language = "auto") {
   });
 }
 
-async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "auto") {
-  const { multilingual } = localModelPaths();
+async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "en", kind = "command") {
+  const paths = localModelPaths();
+  const slot = hearSlot(kind);
+  const multilingual = slot === "wake" ? paths.wakeMultilingual : paths.multilingual;
   const hearLanguage = multilingual ? language : "en";
-  if (!await warmHear()) return whisperCli(bytes, prompt, hearLanguage);
+  if (!await warmServer(slot)) return whisperCli(bytes, prompt, hearLanguage, slot);
   const form = new FormData();
   form.set("file", new Blob([Buffer.from(bytes)], { type: "audio/wav" }), "speech.wav");
   form.set("response_format", "json");
@@ -486,28 +531,32 @@ async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "auto") {
   hearAbort = controller;
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(`${HEAR_URL}/inference`, { method: "POST", body: form, signal: controller.signal });
-    if (!response.ok) return whisperCli(bytes, prompt, hearLanguage);
+    const response = await fetch(`http://127.0.0.1:${hearServers[slot].port}/inference`, { method: "POST", body: form, signal: controller.signal });
+    if (!response.ok) return whisperCli(bytes, prompt, hearLanguage, slot);
     const body = await response.json();
     return String(body.text || "").replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim();
   } catch {
-    return whisperCli(bytes, prompt, hearLanguage);
+    if (controller.signal.aborted) return "";
+    return whisperCli(bytes, prompt, hearLanguage, slot);
   } finally {
     clearTimeout(timer);
     if (hearAbort === controller) hearAbort = null;
   }
 }
 
-let hearLanguageCache = { at: 0, value: "auto" };
+// With the language on Auto, speech is heard as English. Guessing the language of a two-second
+// clip often picks the wrong one and turns English into other words. Urdu and Hindi are heard
+// as those languages when they are chosen in Settings.
+let hearLanguageCache = { at: 0, value: "en" };
 
 async function hearLanguage() {
   if (Date.now() - hearLanguageCache.at < 4000) return hearLanguageCache.value;
   try {
     const settings = await getSettings();
     const language = settings?.language;
-    hearLanguageCache = { at: Date.now(), value: language === "en" || language === "ur" || language === "hi" ? language : "auto" };
+    hearLanguageCache = { at: Date.now(), value: language === "ur" || language === "hi" ? language : "en" };
   } catch {
-    hearLanguageCache = { at: Date.now(), value: "auto" };
+    hearLanguageCache = { at: Date.now(), value: "en" };
   }
   return hearLanguageCache.value;
 }
@@ -517,7 +566,7 @@ async function hearSpeech(bytes) {
 }
 
 function hearWake(bytes) {
-  return whisperHear(bytes, "hey nova.", "en");
+  return whisperHear(bytes, WAKE_PROMPT, "en", "wake");
 }
 
 function windowsHear(bytes) {
@@ -712,4 +761,4 @@ async function me() {
   return request("/users/me");
 }
 
-module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: hearSpeech, hearWake, warmHear, warmSpeak, cancelListen, speak, voiceStatus, me, hearEngine, API };
+module.exports = { login, chat, conversation, remember, history, reminders, addReminder, setReminderDone, memories, addMemory, updateMemory, deleteMemory, notes, addNote, updateNote, deleteNote, setLanguage, getSettings, setSharing, clearHistory, deleteAccount, transcribe, listen: windowsListen, hear: hearSpeech, hearWake, warmHear, warmSpeak, cancelListen, stopHear, speak, voiceStatus, me, hearEngine, API };

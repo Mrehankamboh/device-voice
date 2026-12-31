@@ -151,6 +151,34 @@ function clean(text: string): string {
   return text.trim().toLowerCase().replace(/[.?!]+$/g, "");
 }
 
+/** "what time is it what time is it" -> "what time is it". */
+function collapseRepeat(words: string): string {
+  const list = words.split(" ");
+  for (let size = 1; size <= list.length / 2; size += 1) {
+    if (list.length % size) continue;
+    const first = list.slice(0, size).join(" ");
+    let same = true;
+    for (let at = size; at < list.length && same; at += size) same = list.slice(at, at + size).join(" ") === first;
+    if (same) return first;
+  }
+  return words;
+}
+
+/**
+ * Speech comes back with punctuation, fillers and phrases said twice ("Hey Nova, tell me what time
+ * it is. What time is it?"). Spoken questions are matched on this tidy form.
+ */
+export function tidySpoken(text: string): string {
+  const plain = text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:hey|hay|hi|ok|okay|so|um|uh|please|kindly|nova|can you|could you|would you|will you|tell me|just)\s+)+/, "")
+    .replace(/(?:\s+(?:please|nova|now|right now))+$/, "")
+    .trim();
+  return collapseRepeat(plain);
+}
+
+const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baje (?:hain|hai)|kitna baja(?: hai)?|waqt(?: kya hai)?|samay(?: kya hai| batao)|time batao)$/;
+const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj kya din hai)$/;
+
 const RELATIVE = /(?:^|\s)in\s+(\d{1,4}|an?|one|half an)\s+(minutes?|mins?|hours?|hrs?)\b/i;
 const DAY = /(?:^|\s)(tomorrow|today|tonight)\b/i;
 const AT_TIME = /(?:^|\s)at\s+(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?![\w:])/i;
@@ -218,8 +246,9 @@ export function detectIntent(text: string, now = new Date()): ToolCall | "confir
   if (!lower || lower.length > 400) return null;
   if (/^(yes|yes save|yes save it|confirm|haan|haan save)$/.test(lower)) return "confirm";
   if (/^(no|cancel|nahi|mat save)$/.test(lower)) return "cancel";
-  if (/^(what time is it|what's the time|time|waqt|kitna baja|time kya hai|samay kya hai|samay batao)$/.test(lower)) return { tool: "time", args: {} };
-  if (/^(what is the date|what's the date|date|aaj ki date|tareekh|aaj ki tarikh)$/.test(lower)) return { tool: "date", args: {} };
+  const spoken = tidySpoken(text);
+  if (ASK_TIME.test(spoken)) return { tool: "time", args: {} };
+  if (ASK_DATE.test(spoken)) return { tool: "date", args: {} };
   if (/^(show reminders|my reminders|meri reminders|due reminders)$/.test(lower)) {
     return { tool: lower.startsWith("due") ? "due_reminders" : "list_reminders", args: {} };
   }
@@ -330,20 +359,23 @@ const PHRASES: Record<Language, Record<string, string>> = {
   },
 };
 
+// Words around a city name in a weather question. What is left is the place.
+const NOT_PLACE = new RegExp(`(?<![\\p{L}'])(?:${[
+  "weather", "mausam", "forecast", "temperature", "report", "update", "outside", "like", "currently", "current",
+  "what", "whats", "what's", "how", "hows", "how's", "is", "isn't", "it", "it's", "its", "the", "a", "an",
+  "tell", "me", "about", "please", "give", "show", "check", "can", "you", "my", "city", "here", "there",
+  "in", "of", "at", "for", "today", "todays", "today's", "now", "right", "tomorrow", "this", "week", "weekend",
+  "going", "to", "be", "will", "nova", "hey", "aaj", "kal", "ka", "ki", "ke", "kaisa", "kesa", "kaise", "kya", "hai", "hain", "batao", "bata", "bataen",
+].join("|")})(?![\\p{L}'])`, "giu");
+
 export function weatherQuery(text: string): string | null {
-  const phrase = text.trim().replace(/[.?!]+$/g, "");
-  if (/^(?:open|launch|start|search the web for|search for)\s+/i.test(phrase)) return null;
-  if (!/\b(?:weather|mausam)\b/i.test(phrase) && !/موسم/.test(phrase)) return null;
-  const tail = /\b(?:weather|mausam)\b\s*(.*)$/i.exec(phrase);
-  let place = (tail?.[1] || "").replace(/^(?:(?:in|of|at|for|ka|ki|kya|hai|batao|bata|please|today|aaj)\s+)+/i, "").trim();
-  if (!place) {
-    place = phrase
-      .replace(/\b(?:weather|mausam|what|whats|what's|is|the|a|tell|me|about|please|aaj|ka|ki|in|of|at|for|today)\b/gi, " ")
-      .replace(/موسم/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-  return place.replace(/[^a-zA-Z \-]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  // whisper often writes "whether" for "weather".
+  const phrase = tidySpoken(text)
+    .replace(/\b(?:whether|wether)\b(?=\s+(?:of|in|at|for|today|now|like|report|forecast|update)\b|$)/g, "weather")
+    .replace(/\b(about|the|today's|todays|what's|whats|how's|hows)\s+(?:whether|wether)\b/g, "$1 weather");
+  if (/^(?:open|launch|start|search the web for|search for|search)\s+/i.test(phrase)) return null;
+  if (!/\b(?:weather|mausam|forecast|temperature)\b/i.test(phrase) && !/موسم/.test(phrase)) return null;
+  return phrase.replace(/موسم/g, " ").replace(NOT_PLACE, " ").replace(/[^a-zA-Z \-]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
 export function phrase(language: Language, key: string, value = ""): string {

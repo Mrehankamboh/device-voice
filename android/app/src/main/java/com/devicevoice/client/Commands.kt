@@ -13,7 +13,8 @@ sealed class Command {
     data class OpenUrl(val url: String, val label: String) : Command()
     data class OpenApp(val name: String) : Command()
     data class Volume(val up: Boolean) : Command()
-    data object Weather : Command()
+    /** [place] is the city asked about, or empty for where the phone is. */
+    data class Weather(val place: String) : Command()
     data class Fact(val query: String) : Command()
     data class Play(val query: String) : Command()
     data class Excel(val detail: String) : Command()
@@ -64,7 +65,7 @@ object Commands {
         if (Regex("(?i)\\b(who are you|tum kaun|aap kaun)\\b|تم کون|آپ کون").containsMatchIn(raw)) {
             return Command.Say("I'm your voice assistant on this phone. I can open apps, play a YouTube song, call a contact, open a WhatsApp chat, tell the weather, and answer a short fact.")
         }
-        if (Regex("(?i)\\b(weather|mausam)\\b|موسم|मौसम").containsMatchIn(raw)) return Command.Weather
+        if (Regex("(?i)\\b(weather|mausam|forecast|temperature)\\b|موسم|मौसम").containsMatchIn(raw)) return Command.Weather(weatherPlace(raw))
         if (isNext(raw)) return Command.Next
         matchPlay(raw)?.let { return Command.Play(it) }
         if (!Regex("(?i)\\b(song|gaana|gana|youtube|music)\\b").containsMatchIn(raw)) {
@@ -88,6 +89,37 @@ object Commands {
         if (volumeWord && Regex("(?i)\\b(down|kam|decrease|lower)\\b|کم کرو|کم کر").containsMatchIn(raw)) return Command.Volume(false)
         matchOpen(raw)?.let { return Command.OpenApp(it) }
         return Command.Say(FALLBACK)
+    }
+
+    /** Words around a city name in a weather question. What is left is the place. */
+    private val notPlace = Regex(
+        "(?<![\\p{L}'])(?:" + listOf(
+            "weather", "mausam", "forecast", "temperature", "report", "update", "outside", "like", "currently", "current",
+            "what", "whats", "what's", "how", "hows", "how's", "is", "isn't", "it", "it's", "its", "the", "a", "an",
+            "tell", "me", "about", "please", "give", "show", "check", "can", "you", "my", "city", "here", "there",
+            "in", "of", "at", "for", "today", "todays", "today's", "now", "right", "tomorrow", "this", "week", "weekend",
+            "going", "to", "be", "will", "nova", "hey", "hi", "ok", "okay", "aaj", "kal", "ka", "ki", "ke", "kaisa", "kesa",
+            "kaise", "kya", "hai", "hain", "batao", "bata", "bataen"
+        ).joinToString("|") + ")(?![\\p{L}'])"
+    )
+
+    /** Cities said in Urdu script, so "لاہور کا موسم" asks about Lahore. */
+    private val urduCities = mapOf(
+        "لاہور" to "lahore", "کراچی" to "karachi", "اسلام آباد" to "islamabad", "راولپنڈی" to "rawalpindi",
+        "فیصل آباد" to "faisalabad", "ملتان" to "multan", "پشاور" to "peshawar", "کوئٹہ" to "quetta"
+    )
+
+    /** The city in "weather of Lahore" or "Karachi ka mausam". Empty means where the phone is. */
+    fun weatherPlace(raw: String): String {
+        var text = raw.lowercase()
+        for ((urdu, latin) in urduCities) text = text.replace(urdu, " $latin ")
+        return text
+            .replace(Regex("[^\\p{L}\\p{N}' ]"), " ")
+            .replace(notPlace, " ")
+            .replace(Regex("[^a-z \\-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
     }
 
     /** True when [text] is a command Voice knows, not the "I can open apps..." fallback. */

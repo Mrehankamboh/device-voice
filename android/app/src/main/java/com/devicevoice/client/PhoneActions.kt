@@ -201,10 +201,15 @@ object PhoneActions {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
     }
 
-    fun weather(): String {
-        val body = httpGet("https://wttr.in/?format=%l:+%C,+%t", "curl/8.0")
-        val line = body.trim()
-        return if (line.isBlank()) "I couldn't read the weather." else line
+    fun weather(place: String = ""): String {
+        val where = if (place.isBlank()) "" else URLEncoder.encode(place.trim(), "UTF-8")
+        val body = httpGet("https://wttr.in/$where?format=%l:+%C,+%t", "curl/8.0")
+        val line = body.replace(Regex("\\s+"), " ").trim()
+        return when {
+            line.isBlank() || line.length > 160 || Regex("(?i)<html|unknown location").containsMatchIn(line) ->
+                if (place.isBlank()) "I couldn't read the weather." else "I couldn't find the weather for $place."
+            else -> line
+        }
     }
 
     fun fact(query: String): String {

@@ -654,5 +654,6 @@ app.on("will-quit", (event) => {
   if (serviceStopped) return;
   event.preventDefault();
   serviceStopped = true;
+  api.stopHear();
   stopLocalBackend().finally(() => app.quit());
 });

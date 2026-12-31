@@ -37,8 +37,8 @@ object Assistant {
                     }
                 }
             }
-            Command.Weather -> try {
-                PhoneActions.weather()
+            is Command.Weather -> try {
+                PhoneActions.weather(command.place)
             } catch (_: Exception) {
                 "I couldn't do that."
             }

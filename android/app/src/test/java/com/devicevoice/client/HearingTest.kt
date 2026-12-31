@@ -72,7 +72,7 @@ class HearingTest {
         assertFalse(Commands.understands("blue sky thinking"))
         assertEquals(Command.Call("Ali"), Commands.parse("Hey Nova Ali ko call karo"))
         assertEquals(Command.Call("03001234567"), Commands.parse("hey nova call 0300 1234567"))
-        assertEquals(Command.Weather, Commands.parse("hi nova what's the weather"))
+        assertEquals(Command.Weather(""), Commands.parse("hi nova what's the weather"))
     }
 
     @Test
@@ -86,5 +86,15 @@ class HearingTest {
         assertEquals(0, Names.score("ali", "ala"))
         assertEquals(0, Names.score("salim", "ali"))
         assertEquals(0, Names.score("natalia", "ali"))
+    }
+
+    @Test
+    fun weatherAsksAboutTheCitySaid() {
+        assertEquals(Command.Weather("lahore"), Commands.parse("hey nova tell me about weather of Lahore"))
+        assertEquals(Command.Weather("karachi"), Commands.parse("what's the weather like in Karachi today"))
+        assertEquals(Command.Weather("rahim yar khan"), Commands.parse("how is the weather in Rahim Yar Khan"))
+        assertEquals(Command.Weather("lahore"), Commands.parse("Lahore ka mausam kaisa hai"))
+        assertEquals("lahore", Commands.weatherPlace("لاہور کا موسم"))
+        assertEquals(Command.Weather(""), Commands.parse("weather"))
     }
 }

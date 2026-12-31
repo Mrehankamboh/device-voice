@@ -98,6 +98,32 @@ function clean(text) {
   return stripWake(text).trim().toLowerCase().replace(/[.?!]+$/g, "");
 }
 
+/** "what time is it what time is it" -> "what time is it". */
+function collapseRepeat(words) {
+  const list = words.split(" ");
+  for (let size = 1; size <= list.length / 2; size += 1) {
+    if (list.length % size) continue;
+    const first = list.slice(0, size).join(" ");
+    let same = true;
+    for (let at = size; at < list.length && same; at += size) same = list.slice(at, at + size).join(" ") === first;
+    if (same) return first;
+  }
+  return words;
+}
+
+// Speech comes back with punctuation, fillers and phrases said twice. Questions such as the
+// time and date are matched on this tidy form.
+function tidySpoken(text) {
+  const plain = String(text || "").toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:hey|hay|hi|ok|okay|so|um|uh|please|kindly|nova|can you|could you|would you|will you|tell me|just)\s+)+/, "")
+    .replace(/(?:\s+(?:please|nova|now|right now))+$/, "")
+    .trim();
+  return collapseRepeat(plain);
+}
+
+const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baje (?:hain|hai)|kitna baja(?: hai)?|waqt(?: kya hai)?|samay(?: kya hai| batao)|time batao)$/;
+const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj kya din hai)$/;
+
 function httpsUrl(raw) {
   let url;
   try {
@@ -319,10 +345,11 @@ function plan(text, now = new Date(), options = {}) {
   if (!phrase || phrase.length > 400 || blocked(text)) {
     return { type: "refuse", say: "That action is not allowed." };
   }
-  if (/^(what time is it|what's the time|time|waqt|kitna baja)$/.test(phrase)) {
+  const spoken = tidySpoken(stripWake(text));
+  if (ASK_TIME.test(spoken)) {
     return { type: "say", say: `It is ${now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` };
   }
-  if (/^(what is the date|what's the date|date|aaj ki date)$/.test(phrase)) {
+  if (ASK_DATE.test(spoken)) {
     return { type: "say", say: `Today is ${now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}.` };
   }
   if (/^(system info|system information)$/.test(phrase)) return { type: "system" };
@@ -935,7 +962,7 @@ async function openByName(name, spawnImpl, confirm, find = findApp) {
 }
 
 module.exports = {
-  plan, run, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, guessSite, knownSiteUrl, openByName,
+  plan, run, tidySpoken, APPS, SITES, appName, shortcutAllowed, appIdAllowed, appTarget, findApp, siteFor, guessSite, knownSiteUrl, openByName,
   commandNames, phoneDigits, allowedLink, stripWake, resolvePerson, deniedName, deniedTarget, deniedAppId, namedTargetAllowed,
   checkFoundApp, whatsappResult, runProcess,
 };

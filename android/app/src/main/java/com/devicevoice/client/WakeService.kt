@@ -88,6 +88,10 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     /** True while Voice asks the on-device recognizer whether it has a model for the chosen language. */
     private var checking = false
 
+    /** The latest partial result of this session that is worth acting on: Hey Nova, or a command. */
+    private var settleText = ""
+    private val settle = Runnable { settleNow() }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -325,20 +329,52 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * Partial results only show the orb when the wake phrase starts. They never run a command:
-     * "Hey Nova call Ali" may still be growing into "... on WhatsApp".
+     * Partial results show the orb as soon as the wake phrase starts. They never run a command on
+     * their own: "Hey Nova call Ali" may still be growing into "... on WhatsApp". But once the words
+     * stop changing for a moment, the session is ended so the final result comes now. Android's
+     * recognizer can otherwise wait many seconds (in a noisy room, until the watchdog) before it
+     * decides the speaker has finished, which made Hey Nova answer half a minute late.
      */
     private fun partial(raw: String) {
-        if (!alive || paused || !armed || stage != Stage.WAKE) return
-        if (Hearing.afterWake(raw) != null) showOrb()
+        if (!alive || paused || !armed || speaking || working) return
+        val text = raw.trim()
+        if (text.isEmpty() || text == settleText) return
+        val wait = if (stage == Stage.WAKE) {
+            val rest = Hearing.afterWake(text) ?: return
+            showOrb()
+            if (rest.isEmpty()) WAKE_SETTLE_MS else COMMAND_SETTLE_MS
+        } else {
+            COMMAND_SETTLE_MS
+        }
+        settleText = text
+        handler.removeCallbacks(settle)
+        handler.postDelayed(settle, wait)
+    }
+
+    /** The speaker paused after Hey Nova or a command: ask the recognizer for its final result. */
+    private fun settleNow() {
+        if (!alive || paused || !armed || speaking || working) return
+        log("pause after speech, ending the session")
+        try {
+            recognizer?.stopListening()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearSettle() {
+        handler.removeCallbacks(settle)
+        settleText = ""
     }
 
     /**
      * A final result: every guess the recognizer made, best first. Every path out of here either
      * runs a command (which re-arms after the reply) or re-arms now.
      */
-    private fun heard(guesses: List<String>) {
+    private fun heard(found: List<String>) {
         if (!alive || paused || !armed || speaking || working) return
+        // A session ended early can come back empty: what the partial results heard still counts.
+        val guesses = if (found.all { it.isBlank() } && settleText.isNotEmpty()) listOf(settleText) else found
+        clearSettle()
         armed = false
         sessionGen += 1
         failures = 0
@@ -387,6 +423,15 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             canceling = false
             return
         }
+        val pending = settleText
+        if (pending.isNotEmpty() && armed && error in SETTLE_ERRORS && !speaking && !working) {
+            // The session was ended after a pause and the recognizer gave no final result.
+            // The partial result already held Hey Nova or the command, so use it.
+            log("no final result, using the partial one")
+            heard(listOf(pending))
+            return
+        }
+        clearSettle()
         armed = false
         sessionGen += 1
         log("error $error in ${stage.name}")
@@ -539,6 +584,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
             }
             val command = stage == Stage.COMMAND
             val listen = Listen.intent(this, preferOffline || openedOnDevice, command, openedOnDevice)
+            clearSettle()
             try {
                 armed = true
                 speech.startListening(listen)
@@ -606,6 +652,7 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun quietCancel() {
+        clearSettle()
         canceling = true
         armed = false
         sessionGen += 1
@@ -711,8 +758,21 @@ class WakeService : Service(), TextToSpeech.OnInitListener {
         private const val CHIME_MS = 350L
 
         /** A session that has not ended after this long is stuck. */
-        private const val WAKE_WATCHDOG_MS = 15_000L
-        private const val COMMAND_WATCHDOG_MS = 15_000L
+        private const val WAKE_WATCHDOG_MS = 12_000L
+        private const val COMMAND_WATCHDOG_MS = 12_000L
+
+        /** A pause this long after "Hey Nova" alone ends the session, like Siri's chime right after the wake phrase. */
+        private const val WAKE_SETTLE_MS = 700L
+
+        /** A pause this long after a command ends the session. Long enough for "call ... Ali". */
+        private const val COMMAND_SETTLE_MS = 1_300L
+
+        /** Errors that can follow an early stop. What the partial result heard is used instead. */
+        private val SETTLE_ERRORS = setOf(
+            SpeechRecognizer.ERROR_NO_MATCH,
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+            SpeechRecognizer.ERROR_CLIENT
+        )
 
         /** Errors that only mean nobody spoke. */
         private val QUIET_ERRORS = setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT)

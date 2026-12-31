@@ -11,7 +11,8 @@ export const FREE_TIER_NOTICE =
   + "With sharing on, questions also go to free-tier Gemini, which may let Google use prompts and replies to improve its products, and to those public sites for quick facts. "
   + "This app does not switch to a paid model.";
 
-const SHARING_OFF = "Questions are not sent to Gemini while data sharing is off. " + FREE_TIER_NOTICE;
+// Spoken aloud, so one short sentence. Settings shows the full notice above.
+const SHARING_OFF = "That question is not sent to Gemini while data sharing is off. You can turn sharing on in Settings.";
 
 function redact(text: string): string {
   return text
