@@ -669,3 +669,14 @@ test("spoken questions match through punctuation, fillers and repeats", () => {
   assert.equal(weatherQuery("How is the weather in Rahim Yar Khan?"), "rahim yar khan");
   assert.equal(weatherQuery("whether or not I should go"), null);
 });
+
+test("Roman Urdu questions about the time and date are answered locally", () => {
+  const tool = (text: string) => {
+    const intent = detectIntent(text, new Date("2027-01-01T10:05:00"));
+    return intent && typeof intent === "object" ? intent.tool : intent;
+  };
+  assert.equal(tool("waqt kya hua hai"), "time");
+  assert.equal(tool("kitne baj gaye"), "time");
+  assert.equal(tool("aaj kaun sa din hai"), "date");
+  assert.equal(weatherQuery("lahore ka mausam kaisa hai"), "lahore");
+});

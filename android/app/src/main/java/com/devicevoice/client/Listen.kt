@@ -24,6 +24,7 @@ enum class Language(val label: String, val tag: String) {
 object Listen {
     private const val LANGUAGE = "language"
     private val detectable = arrayListOf("en-US", "ur-PK", "hi-IN")
+    private const val ADDITIONAL_LANGUAGES = "android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES"
 
     /** Words the recognizer should expect. Contact names are added so "call Usman" is not heard as "call you some". */
     private val commonWords = listOf(
@@ -64,6 +65,11 @@ object Listen {
             }
             if (Build.VERSION.SDK_INT >= 33) {
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(commonWords + contactNames(context)))
+            }
+            if (language == Language.AUTO && !onDevice) {
+                // Google's online recognizer also listens for these alongside English. Not a public extra:
+                // recognizers that do not know it ignore it. Android 14 and later also switch below.
+                putStringArrayListExtra(ADDITIONAL_LANGUAGES, arrayListOf("ur-PK", "hi-IN"))
             }
             if (Build.VERSION.SDK_INT >= 34 && language == Language.AUTO && !onDevice) {
                 // Let the recognizer notice Urdu or Hindi and switch to it mid-session.

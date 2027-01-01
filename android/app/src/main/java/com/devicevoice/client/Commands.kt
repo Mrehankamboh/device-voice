@@ -52,11 +52,11 @@ object Commands {
         if (watch != null) return Command.Play("__id__${watch.groupValues[1]}")
         // Alarms, the torch, settings and screen control come first: "7 baje alarm" must not be read as "what time is it".
         DeviceCommands.match(raw)?.let { return it }
-        if (Regex("(?i)\\b(time|waqt|baje)\\b|kitne baje|وقت|بجے").containsMatchIn(raw)) {
+        if (Regex("(?i)\\b(time|waqt|baje)\\b|kitne baj|baj gaye|وقت|بجے|بج گئے").containsMatchIn(raw)) {
             val clock = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             return Command.Say("The time is $clock.")
         }
-        if (Regex("(?i)\\b(date|tareekh|tarikh)\\b|تاریخ").containsMatchIn(raw)) {
+        if (Regex("(?i)\\b(date|tareekh|tarikh)\\b|(?:kya|kaun sa|kon sa|konsa) din hai|تاریخ|تاریک|کیا دن|کون سا دن").containsMatchIn(raw)) {
             val day = DateFormat.getDateInstance(DateFormat.FULL).format(Date())
             return Command.Say("Today is $day.")
         }

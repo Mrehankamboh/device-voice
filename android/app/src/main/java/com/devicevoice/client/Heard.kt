@@ -49,10 +49,19 @@ object Heard {
     /** Hindi letters become Urdu letters, so both are matched by the same patterns. Other text is unchanged. */
     fun script(text: String): String = devanagariToUrdu(text)
 
+    // Letters with a dot under them (nukta) are the Urdu sounds: क़ is ق, not ک. Recognizers write them
+    // either as one character or as the letter followed by the dot.
+    private val dotted = mapOf(
+        "\u0958" to "ق", "\u0959" to "خ", "\u095A" to "غ", "\u095B" to "ز", "\u095C" to "ڑ", "\u095D" to "ڑھ", "\u095E" to "ف",
+        "क\u093C" to "ق", "ख\u093C" to "خ", "ग\u093C" to "غ", "ज\u093C" to "ز", "ड\u093C" to "ڑ", "ढ\u093C" to "ڑھ", "फ\u093C" to "ف"
+    )
+
     private fun devanagariToUrdu(text: String): String {
         if (!Regex("[\\u0900-\\u097F]").containsMatchIn(text)) return text
+        var source = text
+        dotted.forEach { (hindi, urdu) -> source = source.replace(hindi, urdu) }
         val out = StringBuilder()
-        for (ch in text) {
+        for (ch in source) {
             val s = ch.toString()
             if (s == "्" || s == "़") continue
             if (s == "ं" || s == "ँ") {
@@ -68,7 +77,9 @@ object Heard {
                 continue
             }
             if (indep.containsKey(s)) {
-                out.append(indep[s])
+                // Inside a word "आ" is a plain alif: "हुआ" is ہا, not ہآ.
+                val midWord = out.isNotEmpty() && !out.last().isWhitespace()
+                out.append(if (midWord && s == "आ") "ا" else indep[s])
                 continue
             }
             if (cons.containsKey(s)) {

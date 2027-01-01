@@ -3,6 +3,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { commandNames } = require("./registry.cjs");
+const { romanize } = require("./roman.cjs");
 
 const API = process.env.DESKTOP_API || "http://127.0.0.1:3040";
 
@@ -177,7 +178,10 @@ async function deleteNote(id) {
 }
 
 async function setLanguage(language) {
-  return request("/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ language }) });
+  const saved = await request("/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ language }) });
+  // The next command is heard in the new language at once.
+  hearLanguageCache = { at: 0, value: "auto" };
+  return saved;
 }
 
 async function getSettings() {
@@ -384,16 +388,21 @@ function localModelPaths() {
   const tiny = path.join(dir, "ggml-tiny.bin");
   const multilingual = path.join(dir, "ggml-base.bin");
   const english = path.join(dir, "ggml-base.en.bin");
+  const small = path.join(dir, "ggml-small.bin");
   const chosen = process.env.WHISPER_MODEL && fs.existsSync(process.env.WHISPER_MODEL) ? process.env.WHISPER_MODEL : "";
   // Commands use the base model: it gets whole sentences right far more often than tiny.
   const model = chosen || pick(multilingual, english, tiny);
   // Every phrase spoken in the room is checked for Hey Nova, so that check uses the small, fast model.
   const wakeModel = chosen || pick(tiny, multilingual, english);
+  // Urdu and Hindi are heard with the larger "small" model when it is installed: base gets far fewer
+  // of their words right. English never waits for it.
+  const urduModel = chosen || pick(small, multilingual, tiny);
   return {
     bin,
     server,
     model,
     wakeModel,
+    urduModel,
     multilingual: !/\.en\.bin$/i.test(model),
     wakeMultilingual: !/\.en\.bin$/i.test(wakeModel),
   };
@@ -404,6 +413,8 @@ function localModelPaths() {
 // or unclear speech comes out as that app.
 const HEAR_PROMPT = "Hey Nova. What's the weather? Open YouTube. Open Notepad. Remind me to call Arham on WhatsApp.";
 const WAKE_PROMPT = "Hey Nova.";
+// The same commands in Hindi script, for speech heard as Urdu or Hindi.
+const URDU_PROMPT = "हे नोवा। वक़्त क्या हुआ है? लाहौर का मौसम कैसा है? यूट्यूब खोलो। अम्मी को व्हाट्सएप पर कॉल करो।";
 // Clips are under ten seconds. 512 audio frames cover about ten seconds, and encoding that
 // is several times faster than the full thirty-second window.
 const AUDIO_CTX = "512";
@@ -411,6 +422,7 @@ const HEAR_THREADS = String(Math.max(2, Math.min(4, os.cpus().length)));
 const hearServers = {
   command: { port: 8180, model: "", child: null, ready: null },
   wake: { port: 8181, model: "", child: null, ready: null },
+  urdu: { port: 8182, model: "", child: null, ready: null },
 };
 let hearAbort = null;
 
@@ -418,15 +430,21 @@ function hearServerUp(port) {
   return fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) }).then((response) => response.status < 500).catch(() => false);
 }
 
-/** "wake" has its own server only when a smaller model than the command model is installed. */
+/** "wake" and "urdu" have their own server only when their model differs from the command model. */
 function hearSlot(kind) {
-  const { model, wakeModel } = localModelPaths();
-  return kind === "wake" && wakeModel && wakeModel !== model ? "wake" : "command";
+  const { model, wakeModel, urduModel } = localModelPaths();
+  if (kind === "wake" && wakeModel && wakeModel !== model) return "wake";
+  if (kind === "urdu" && urduModel && urduModel !== model) return "urdu";
+  return "command";
+}
+
+function slotModel(paths, slot) {
+  return slot === "wake" ? paths.wakeModel : slot === "urdu" ? paths.urduModel : paths.model;
 }
 
 function warmServer(slot) {
   const paths = localModelPaths();
-  const model = slot === "wake" ? paths.wakeModel : paths.model;
+  const model = slotModel(paths, slot);
   if (!paths.server || !model) return Promise.resolve(false);
   const entry = hearServers[slot];
   if (entry.ready && entry.model === model) return entry.ready;
@@ -482,7 +500,7 @@ function stopHear() {
 function whisperCli(bytes, prompt = HEAR_PROMPT, language = "en", slot = "command") {
   const paths = localModelPaths();
   const { bin } = paths;
-  const model = slot === "wake" ? paths.wakeModel : paths.model;
+  const model = slotModel(paths, slot);
   if (!bin || !model) return windowsHear(bytes);
   const file = path.join(os.tmpdir(), `voice-${Date.now()}.wav`);
   fs.writeFileSync(file, Buffer.from(bytes));
@@ -515,15 +533,20 @@ function whisperCli(bytes, prompt = HEAR_PROMPT, language = "en", slot = "comman
   });
 }
 
-async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "en", kind = "command") {
+/**
+ * What the speech model heard: the words, and with language "auto" the language it heard and how sure
+ * it is (0 to 1). The command-line fallback reports no language.
+ */
+async function whisperRequest(bytes, prompt = HEAR_PROMPT, language = "en", kind = "command") {
   const paths = localModelPaths();
   const slot = hearSlot(kind);
-  const multilingual = slot === "wake" ? paths.wakeMultilingual : paths.multilingual;
+  const multilingual = !/\.en\.bin$/i.test(slotModel(paths, slot));
   const hearLanguage = multilingual ? language : "en";
-  if (!await warmServer(slot)) return whisperCli(bytes, prompt, hearLanguage, slot);
+  const fallback = async () => ({ text: await whisperCli(bytes, prompt, hearLanguage === "auto" ? "en" : hearLanguage, slot), language: "", sure: 0 });
+  if (!await warmServer(slot)) return fallback();
   const form = new FormData();
   form.set("file", new Blob([Buffer.from(bytes)], { type: "audio/wav" }), "speech.wav");
-  form.set("response_format", "json");
+  form.set("response_format", hearLanguage === "auto" ? "verbose_json" : "json");
   form.set("temperature", "0");
   form.set("language", hearLanguage);
   form.set("prompt", prompt);
@@ -532,37 +555,75 @@ async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "en", kind = 
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(`http://127.0.0.1:${hearServers[slot].port}/inference`, { method: "POST", body: form, signal: controller.signal });
-    if (!response.ok) return whisperCli(bytes, prompt, hearLanguage, slot);
+    if (!response.ok) return fallback();
     const body = await response.json();
-    return String(body.text || "").replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim();
+    return {
+      text: String(body.text || "").replace(/\[BLANK_AUDIO\]/gi, "").replace(/\s+/g, " ").trim(),
+      language: LANGUAGE_CODES[String(body.detected_language || body.language || "").toLowerCase()] || "",
+      sure: Number(body.detected_language_probability) || 0,
+    };
   } catch {
-    if (controller.signal.aborted) return "";
-    return whisperCli(bytes, prompt, hearLanguage, slot);
+    if (controller.signal.aborted) return { text: "", language: "", sure: 0 };
+    return fallback();
   } finally {
     clearTimeout(timer);
     if (hearAbort === controller) hearAbort = null;
   }
 }
 
-// With the language on Auto, speech is heard as English. Guessing the language of a two-second
-// clip often picks the wrong one and turns English into other words. Urdu and Hindi are heard
-// as those languages when they are chosen in Settings.
-let hearLanguageCache = { at: 0, value: "en" };
+const LANGUAGE_CODES = { english: "en", hindi: "hi", urdu: "ur", punjabi: "pa" };
+
+async function whisperHear(bytes, prompt = HEAR_PROMPT, language = "en", kind = "command") {
+  return (await whisperRequest(bytes, prompt, language, kind)).text;
+}
+
+/** How sure the model must be before speech counts as Urdu or Hindi rather than accented English. */
+const URDU_SURE = 0.6;
+
+/** Urdu or Hindi speech, heard in Hindi script and spelled out in Roman Urdu. */
+async function hearUrdu(bytes) {
+  return romanize(await whisperHear(bytes, URDU_PROMPT, "hi", "urdu"));
+}
+
+/**
+ * Auto: one pass lets the model tell the language. English is used as heard. Urdu, Hindi or Punjabi
+ * counts only when the model is sure, because short accented English often sounds like them to it;
+ * that speech is heard again in Hindi script and spelled out in Roman Urdu. Anything else it guessed
+ * is heard again as English.
+ */
+async function hearAuto(bytes) {
+  const first = await whisperRequest(bytes, HEAR_PROMPT, "auto");
+  if (!first.language || first.language === "en") return first.text;
+  if (["hi", "ur", "pa"].includes(first.language) && first.sure >= URDU_SURE) {
+    // Heard as Hindi by the same model that will hear it now: the words are already there.
+    if (first.language === "hi" && hearSlot("urdu") === "command") return romanize(first.text);
+    return hearUrdu(bytes);
+  }
+  return whisperHear(bytes, HEAR_PROMPT, "en");
+}
+
+let hearLanguageCache = { at: 0, value: "auto" };
 
 async function hearLanguage() {
-  if (Date.now() - hearLanguageCache.at < 4000) return hearLanguageCache.value;
+  // Read once every 30 seconds, not on every command: each read is a round trip to the service.
+  if (Date.now() - hearLanguageCache.at < 30_000) return hearLanguageCache.value;
   try {
     const settings = await getSettings();
     const language = settings?.language;
-    hearLanguageCache = { at: Date.now(), value: language === "ur" || language === "hi" ? language : "en" };
+    hearLanguageCache = { at: Date.now(), value: language === "en" || language === "ur" || language === "hi" ? language : "auto" };
   } catch {
-    hearLanguageCache = { at: Date.now(), value: "en" };
+    hearLanguageCache = { at: Date.now(), value: "auto" };
   }
   return hearLanguageCache.value;
 }
 
 async function hearSpeech(bytes) {
-  return whisperHear(bytes, HEAR_PROMPT, await hearLanguage());
+  const language = await hearLanguage();
+  if (language === "en") return whisperHear(bytes, HEAR_PROMPT, "en");
+  // Urdu and Hindi chosen in Settings: no guessing, but English words still come through
+  // ("YouTube kholo"), because the Hindi-script words for them are spelled back in English.
+  if (language === "ur" || language === "hi") return hearUrdu(bytes);
+  return hearAuto(bytes);
 }
 
 function hearWake(bytes) {

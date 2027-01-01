@@ -121,8 +121,8 @@ function tidySpoken(text) {
   return collapseRepeat(plain);
 }
 
-const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baje (?:hain|hai)|kitna baja(?: hai)?|waqt(?: kya hai)?|samay(?: kya hai| batao)|time batao)$/;
-const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj kya din hai)$/;
+const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baj(?:e|e hain|e hai| gaye| gaye hain)|kitna baja(?: hai)?|(?:kya )?waqt(?: kya)?(?: (?:hua|ho gaya))?(?: hai)?|time kitna (?:hua|ho gaya) hai|samay(?: kya hai| batao)|time batao)$/;
+const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj (?:kya|kaun sa|kon sa|konsa) din hai)$/;
 
 function httpsUrl(raw) {
   let url;
@@ -384,7 +384,9 @@ function plan(text, now = new Date(), options = {}) {
   if (call) return call;
   const excelAdd = phrase.match(/^(?:add|put|save|write)\s+(.+?)\s+(?:in|into|to)\s+excel$/);
   if (excelAdd && excelAdd[1] && excelAdd[1].length <= 180) return { type: "excel-add", detail: excelAdd[1] };
-  const open = phrase.match(/^(?:open|launch|start)\s+(.+)$/);
+  // Roman Urdu: "YouTube kholo", "notepad open karo", "calculator chalao".
+  const urduOpen = phrase.match(/^(.+?)\s+(?:kholo|khol do|kholen|kholein|kholiye|open karo|open kar do|open kardo|chalao|chala do|start karo)$/);
+  const open = urduOpen ? [urduOpen[0], urduOpen[1].replace(/\s+(?:ko|app)$/, "")] : phrase.match(/^(?:open|launch|start)\s+(.+)$/);
   if (open) {
     const name = open[1].replace(/^website\s+/, "");
     if (APPS[name]) {

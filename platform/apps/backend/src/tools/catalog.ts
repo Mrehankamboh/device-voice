@@ -176,8 +176,8 @@ export function tidySpoken(text: string): string {
   return collapseRepeat(plain);
 }
 
-const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baje (?:hain|hai)|kitna baja(?: hai)?|waqt(?: kya hai)?|samay(?: kya hai| batao)|time batao)$/;
-const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj kya din hai)$/;
+const ASK_TIME = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+)?(?:current\s+)?time(?:\s+is\s+it)?(?:\s+(?:here|in pakistan))?|what time is it|(?:do you know )?what time it is|time kya (?:hai|hua hai|ho gaya hai)|kya time (?:hai|hua hai|ho gaya hai)|kitne baj(?:e|e hain|e hai| gaye| gaye hain)|kitna baja(?: hai)?|(?:kya )?waqt(?: kya)?(?: (?:hua|ho gaya))?(?: hai)?|time kitna (?:hua|ho gaya) hai|samay(?: kya hai| batao)|time batao)$/;
+const ASK_DATE = /^(?:(?:what(?:'s| is|s)?\s+)?(?:the\s+|today's\s+|todays\s+)?(?:date|day)(?:\s+is\s+it)?(?:\s+today)?|what (?:day|date) is (?:it|today)(?: today)?|(?:today's|todays) date|(?:aaj )?(?:ki )?(?:date|tareekh|tarikh)(?: kya hai| batao)?|aaj (?:kya|kaun sa|kon sa|konsa) din hai)$/;
 
 const RELATIVE = /(?:^|\s)in\s+(\d{1,4}|an?|one|half an)\s+(minutes?|mins?|hours?|hrs?)\b/i;
 const DAY = /(?:^|\s)(tomorrow|today|tonight)\b/i;

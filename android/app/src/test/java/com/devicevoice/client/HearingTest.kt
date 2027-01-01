@@ -97,4 +97,16 @@ class HearingTest {
         assertEquals("lahore", Commands.weatherPlace("لاہور کا موسم"))
         assertEquals(Command.Weather(""), Commands.parse("weather"))
     }
+
+    @Test
+    fun urduAndHindiQuestionsAboutTheTimeAndDayAreAnswered() {
+        assertEquals("وقت کیا ہا ہے", Heard.script("वक़्त क्या हुआ है"))
+        assertEquals(Heard.script("वक़्त क्या हुआ है"), Heard.script("वक़्त क्या हुआ है"))
+        for (heard in listOf("waqt kya hua hai", "kitne baj gaye", "kitne baje hain", Heard.script("वक़्त क्या हुआ है"), "کتنے بج گئے")) {
+            assertTrue(heard, (Commands.parse(heard) as? Command.Say)?.text?.startsWith("The time is") == true)
+        }
+        for (heard in listOf("aaj kaun sa din hai", "aaj kya din hai", "aaj ki tareekh kya hai")) {
+            assertTrue(heard, (Commands.parse(heard) as? Command.Say)?.text?.startsWith("Today is") == true)
+        }
+    }
 }
